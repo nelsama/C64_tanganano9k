@@ -1,0 +1,221 @@
+# Commodore 64 en Tang Nano 9K
+
+Commodore 64 PAL para la **Sipeed Tang Nano 9K** (Gowin GW1NR-LV9QN88PC6/I5).
+Tiene salida HDMI con audio y usa la PSRAM integrada como memoria. Las ROMs
+van dentro del bitstream (BSRAM usada como ROM), así que la flash SPI de la
+placa queda libre para otras aplicaciones. Está basado en FPGA64 / C64Nano.
+
+> **Estado:** funciona en la placa: arranca hasta `READY.` por HDMI y
+> ejecuta BASIC tecleado desde el terminal (`PRINT 2+2` → `4`). Joystick y
+> sonido aún sin probar.
+
+> **El repositorio no incluye ROMs.** Usa las tuyas; VICE las trae en su
+> carpeta `C64`. Un bitstream compilado con ellas lleva las ROMs de
+> Commodore: no lo distribuyas.
+
+## Características
+
+| Bloque | Implementación |
+|---|---|
+| CPU | 6510: `cpu65xx_fast` de Peter Wendrich (FPGA64) con puerto de E/S $00/$01 |
+| Vídeo | VIC-II 6569 (PAL) de FPGA64/C64Nano; HDMI 720x576 a 50 Hz, 2 píxeles por dot |
+| Sonido | SID 6581 de C64Nano/MiSTer, con filtros; por HDMI (48 kHz) y PWM |
+| E/S | 2 x CIA 6526 de C64Nano |
+| Memoria | PSRAM integrada: 64 KB de RAM. ROMs (20 KB) en BSRAM dentro del bitstream |
+| Teclado | Terminal serie por el USB de la placa (115200 8N1) |
+| Joystick | Puerto 2 (o 1, tecla J del menú), con segundo botón por POTX |
+| Menú | Cartucho de 16 KB en BSRAM: navega la microSD (FAT16/FAT32), carga `.PRG` y `.CRT` |
+| Cartuchos | Normal 8K/16K/Ultimax, Ocean, C64GS/System 3, Magic Desk, EasyFlash; imagen en el segundo chip de PSRAM |
+| EasyFlash | Chips de flash emulados para EAPI: las partidas se guardan en `EFSAVES.DAT` de la SD |
+
+Uso de la FPGA: 8178 / 8640 de lógica (95 %), 26 / 26 BSRAM (18 de ellas las
+ROMs y el menú), 4280 / 4320 CLS: **llena**. Cumple tiempos con la opción de
+colocación 2 de Gowin (el reloj de 31,5 MHz del C64 llega a 37 MHz).
+
+Sin unidad de disco, casete, REU ni NTSC; ver
+[docs/factibilidad.md](docs/factibilidad.md).
+
+## Qué necesitas
+
+- Tang Nano 9K y un monitor HDMI que acepte 576p a 50 Hz.
+- Gowin EDA (probado con 1.9.12.03), Git Bash y Python 3.
+- ROMs del C64: BASIC `901226-01`, KERNAL `901227-03` y CHARGEN `901225-01`.
+- Para simular, GHDL de msys2 (ucrt64).
+
+## Puesta en marcha
+
+### 1. ROMs
+
+```sh
+python tools/make_roms.py --basic basic-901226-01.bin     --kernal kernal-901227-03.bin --chargen chargen-901225-01.bin
+```
+
+Genera `src/c64/c64_roms_pkg.vhd`, que no se versiona porque lleva las ROMs.
+Hay que regenerarlo para cambiar de KERNAL (por ejemplo, JiffyDOS) y
+volver a compilar.
+
+El menú (`menu/`, en C con cc65 en `D:\cc65`) se compila con
+`bash tools/build_menu.sh`, que genera `src/c64/c64_menu_pkg.vhd`. Este sí se
+versiona, porque es código propio.
+
+### 2. Bitstream
+
+Con el IDE, abre `C64_TN9K.gprj` y ejecuta *Run All*; el resultado queda en
+`impl/pnr/c64.fs`. Si añades o quitas fuentes, regenera el proyecto con
+`python tools/make_gprj.py`.
+
+Desde Git Bash, sin el IDE:
+
+```sh
+PNR=1 bash tools/synth.sh c64 9k
+# resultado: build/c64/impl/pnr/c64.fs
+```
+
+La ruta de Gowin se cambia con la variable `GW_SH`.
+
+### 3. Grabar
+
+Con Gowin Programmer, `c64.fs` en la flash interna de la FPGA (Embedded
+Flash Mode, *embFlash Erase, Program*) o en SRAM para probar. La flash SPI
+externa no se usa.
+
+### ROMs desde la flash SPI (opcional)
+
+Con el *generic* `ROMS_IN_BSRAM => false` de `c64_sys`, las ROMs se copian
+al arrancar desde la flash SPI (dirección `FLASH_ADDR`) a la PSRAM, y se
+liberan 12 BSRAM. La imagen se genera con `tools/make_flash.py` y se graba
+con *exFlash C Bin Erase, Program*.
+
+## Uso
+
+### Menú
+
+Al encender (y con S1) arranca el menú, que lista la microSD (FAT16 o FAT32,
+nombres 8.3). Si la SD no responde, cualquier tecla reintenta.
+
+| Tecla / joystick | Acción |
+|---|---|
+| CRSR arriba / abajo, joystick | Mover |
+| CRSR izquierda / derecha, joystick | Página |
+| RETURN, disparo | Entrar en la carpeta o cargar el archivo |
+| J | Joystick al puerto 1 / puerto 2 (se mantiene hasta apagar) |
+| RUN/STOP (Esc) | BASIC |
+
+- `.PRG` entre `$0200` y `$BFFF`; los que cargan en `$0801` se ejecutan con RUN.
+- `.CRT` de los tipos de la tabla de arriba; otro tipo da "TIPO DE CRT NO
+  SOPORTADO". S1 vuelve al menú.
+- EasyFlash: al volver al menú con S1 después de guardar en un juego, el menú
+  copia los sectores modificados a `EFSAVES.DAT` (lo crea la primera vez,
+  4 MB, 16 juegos de hasta 4 sectores de 64 KB) y los restaura al cargar el
+  juego. Si se apaga sin pasar por el menú, se pierde lo guardado en esa
+  sesión. El `.CRT` no se modifica.
+
+### Teclado por el terminal
+
+Abre el puerto serie USB de la placa (115200 8N1, sin control de flujo).
+Cada carácter pulsa la tecla del C64 que lo produce.
+
+| Terminal | C64 |
+|---|---|
+| Letras (mayúsculas o minúsculas) | La letra, sin SHIFT |
+| `! " # $ % & ' ( )` | SHIFT + 1 … 9 |
+| `[ ] < > ?` | SHIFT + `:` `;` `,` `.` `/` |
+| `^` / `_` / `\` | Flecha arriba / flecha izquierda / libra |
+| Enter / Retroceso | RETURN / INST DEL |
+| Esc o Ctrl+C | RUN/STOP |
+| Ctrl+L | CLR (SHIFT + HOME) |
+| Cursores (secuencias ANSI) | Teclas de cursor |
+
+El terminal recibe el eco de lo que se escribe (Enter devuelve CR LF).
+Está pensado para teclear a mano: el texto pegado pierde caracteres.
+
+### Botones y conexiones
+
+| Función | Pin / botón |
+|---|---|
+| Reset | S1 |
+| RESTORE | S2 |
+| Joystick arriba / abajo / izquierda / derecha / disparo | 30 / 33 / 34 / 40 / 29 |
+| Segundo botón del joystick (POTX) | 35 |
+| microSD (SCK / CMD / CS / DAT0) | 36 / 37 / 38 / 39 (zócalo de la placa) |
+| Audio PWM izquierdo / derecho (mono) | 77 / 76 |
+
+Los pines son de 3,3 V. Joystick y botones son activos a 0, con pull-up. El
+audio PWM necesita un filtro RC.
+
+### LEDs
+
+| LED | Encendido significa |
+|---|---|
+| 0 | La flash respondió (solo con ROMs en flash) |
+| 1 | **Error:** petición a la PSRAM con el canal ocupado |
+| 2 | **Error:** PSRAM no inicializada |
+| 3 | ROMs listas (copiadas, en modo flash) |
+| 4 | Raster HDMI enganchado al VIC |
+| 5 | Parpadeo: hay reloj |
+
+Arranque normal: 3 y 4 encendidos, 1 y 2 apagados, 5 parpadeando (y el 0,
+en modo flash).
+
+### Informe por UART
+
+Desactivado por defecto: con `DEBUG_REPORT => true` en `c64_sys`, en vez
+del eco sale cada ~1 s una línea por el puerto serie USB (115200 8N1):
+
+    C64 ST=36 FB=00 CK=0000 A=E5CD D=78 VF=D5
+
+| Campo | Significado |
+|---|---|
+| ST | bit 0 flash respondió, 1 ROMs listas, 2 PSRAM lista, 3 **error** de desborde PSRAM, 4 HDMI enganchado, 5 C64 fuera de reset (normal: `36`; `37` en modo flash) |
+| FB / CK | Solo en modo flash: primer byte y suma de 16 bits de lo copiado (`make_flash.py` imprime los esperados) |
+| A / D | Último acceso de la CPU a memoria y el byte leído. En `READY.` ronda $E5CD-$E5D4 (espera de tecla) |
+| VF | Cuadros del VIC (debe avanzar unos 50 por línea) |
+
+## Simulación
+
+```sh
+FASTBOOT=1 bash sim/run_c64.sh build/flash/c64_flash.bin 300   # ROMS=carpeta de las ROMs de VICE
+```
+
+Cada 10 ms imprime los LEDs y la pantalla del C64 como texto. Al final deja
+el último cuadro HDMI en `build/sim/c64/frame.ppm`. `FASTBOOT=1` acorta la
+prueba de RAM del KERNAL en una copia de las ROMs; sin él, el arranque
+tarda unos 2 s simulados. `TRACE=n` vuelca los últimos n accesos a memoria.
+Unos 300 ms de simulación tardan ~20 minutos.
+
+## Arquitectura
+
+```
+tn9k_c64_top ── PLLs (63 MHz PSRAM / 31,5 MHz C64; 157,5 MHz TMDS / 31,5 MHz píxel), hdmi_phy
+   └─ c64_sys ─┬─ fpga64_sid_iec   C64: cpu65xx, VIC-II, SID, 2 CIA, PLA   (src/c64, src/cpu)
+               ├─ c64_mem          PSRAM die 0: RAM 64 KB; c64_roms en BSRAM (src/memory)
+               ├─ flash_loader     (opcional) flash SPI -> PSRAM al arrancar
+               ├─ vic2hdmi         búfer de 2 líneas, raster 1008x624 enganchado al VIC
+               ├─ hdmi_tx          TMDS, InfoFrames (VIC 17) y audio 48 kHz
+               └─ uart_hid         terminal -> teclado del C64
+```
+
+Cambios respecto al núcleo de C64Nano:
+- `rom_sel` indica la región de cada acceso. Las ROMs se leen de una BSRAM
+  propia (`c64_roms`) o, en modo flash, de la PSRAM.
+- Las peticiones de memoria se adelantan a los slots `EXT1` / `CPU1`, para
+  que la PSRAM (~240 ns) llegue antes que el VIC y la CPU tomen el dato.
+- La CPU es `cpu65xx` con pipeline en la ALU. RDY se emula en el *wrapper*.
+- La paleta pasa al lado HDMI, y la color RAM se infiere en lugar de usar
+  la IP de Gowin.
+- Un solo SID.
+
+Más detalle en [docs/factibilidad.md](docs/factibilidad.md).
+
+## Créditos y licencias
+
+- **FPGA64** (VIC-II, cpu65xx, teclado, PLA): Peter Wendrich. Licencia propia
+  de uso no comercial.
+- **C64Nano** (adaptación a Gowin, integración): Stefan Voss, GPL-3.0.
+- **CIA, SID y mejoras del núcleo**: MiSTer (Alexey Melnikov, Dar y otros), GPL.
+- **Controlador PSRAM**: basado en
+  [psram-tang-nano-9k](https://github.com/zf3/psram-tang-nano-9k) de Feng Zhou
+  ([Apache 2.0](LICENSE-APACHE-2.0.txt)).
+- **HDMI, PLL, pines y flujo de compilación**: del port One Chip MSX para Tang
+  Nano 9K.
+- **Port a Tang Nano 9K**: Nelson Figueroa.

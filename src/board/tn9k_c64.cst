@@ -1,0 +1,84 @@
+// C64 on the Tang Nano 9K (GW1NR-LV9QN88PC6/I5) - pins (tn9k_c64_top)
+// Taken from the One Chip MSX port (onechip_msx_tangnano9k).
+// (pinout sources: docs/fase2-hallazgos.md of that project)
+// The embedded PSRAM (O_psram_* / IO_psram_*) needs no entries here.
+
+// --- 27 MHz clock ----------------------------------------------------------
+IO_LOC "clk27" 52;
+IO_PORT "clk27" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// --- Buttons and LEDs (1.8 V bank, active low) -----------------------------
+IO_LOC "btn_s1_n" 4;
+IO_PORT "btn_s1_n" IO_TYPE=LVCMOS18 PULL_MODE=UP;
+IO_LOC "btn_s2_n" 3;
+IO_PORT "btn_s2_n" IO_TYPE=LVCMOS18 PULL_MODE=UP;
+IO_LOC "led_n[0]" 10;
+IO_LOC "led_n[1]" 11;
+IO_LOC "led_n[2]" 13;
+IO_LOC "led_n[3]" 14;
+IO_LOC "led_n[4]" 15;
+IO_LOC "led_n[5]" 16;
+IO_PORT "led_n[0]" IO_TYPE=LVCMOS18 DRIVE=8;
+IO_PORT "led_n[1]" IO_TYPE=LVCMOS18 DRIVE=8;
+IO_PORT "led_n[2]" IO_TYPE=LVCMOS18 DRIVE=8;
+IO_PORT "led_n[3]" IO_TYPE=LVCMOS18 DRIVE=8;
+IO_PORT "led_n[4]" IO_TYPE=LVCMOS18 DRIVE=8;
+IO_PORT "led_n[5]" IO_TYPE=LVCMOS18 DRIVE=8;
+
+// --- HDMI (ELVDS_OBUF pairs) -----------------------------------------------
+IO_LOC "tmds_ck_p" 69,68;
+IO_PORT "tmds_ck_p" PULL_MODE=NONE DRIVE=8;
+IO_LOC "tmds_d_p[0]" 71,70;
+IO_PORT "tmds_d_p[0]" PULL_MODE=NONE DRIVE=8;
+IO_LOC "tmds_d_p[1]" 73,72;
+IO_PORT "tmds_d_p[1]" PULL_MODE=NONE DRIVE=8;
+IO_LOC "tmds_d_p[2]" 75,74;
+IO_PORT "tmds_d_p[2]" PULL_MODE=NONE DRIVE=8;
+
+// --- microSD slot (SPI mode) -----------------------------------------------
+IO_LOC "sd_sck" 36;
+IO_PORT "sd_sck" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC "sd_cmd" 37;
+IO_PORT "sd_cmd" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC "sd_cs" 38;
+IO_PORT "sd_cs" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC "sd_dat0" 39;
+IO_PORT "sd_dat0" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// --- SPI flash P25Q32 (ROMs); MSPI pins: needs use_mspi_as_gpio ------------
+IO_LOC "flash_cs_n" 60;
+IO_PORT "flash_cs_n" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC "flash_clk" 59;
+IO_PORT "flash_clk" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC "flash_mosi" 61;
+IO_PORT "flash_mosi" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC "flash_miso" 62;
+IO_PORT "flash_miso" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// --- Joystick (C64 port 2), 3.3 V, pull-up, active low ---------------------
+// (joystick pins as in pengo_arcade)
+IO_LOC "joy_up" 30;
+IO_PORT "joy_up" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC "joy_down" 33;
+IO_PORT "joy_down" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC "joy_left" 34;
+IO_PORT "joy_left" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC "joy_right" 40;
+IO_PORT "joy_right" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC "joy_fire" 29;
+IO_PORT "joy_fire" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+// second fire button (read through POTX), the MSX port's joy_btn2
+IO_LOC "joy_fire2" 35;
+IO_PORT "joy_fire2" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// --- Audio (PWM, mono on both channels; as in pengo_arcade) ---------------
+IO_LOC "audio_l" 77;
+IO_PORT "audio_l" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC "audio_r" 76;
+IO_PORT "audio_r" IO_TYPE=LVCMOS33 DRIVE=8;
+
+// --- Debug UART TX, 115200 8N1 (17 = on-board USB-UART, 32 = external) ---
+IO_LOC "uart_tx" 17;
+IO_PORT "uart_tx" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC "uart_rx" 18;
+IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=UP;
