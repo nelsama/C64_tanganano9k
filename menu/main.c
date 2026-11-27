@@ -42,9 +42,10 @@
 
 extern unsigned char k_getin(void);
 extern void run_program(unsigned end, unsigned char autorun);
+extern void run_basic(void);
 
 /* messages shared with disk.c */
-const char e_nofit[] = "NO CABE: SOLO $0200-$BFFF";
+const char e_nofit[] = "NO CABE: SOLO $0200-$FFFF";
 const char e_read[]  = "ERROR DE LECTURA";
 const char e_empty[] = "ARCHIVO VACIO";
 
@@ -54,14 +55,6 @@ static uint8_t  nent;
 static uint32_t cur_dir;
 static uint8_t  in_img;          /* the list is a disk image (dskent_t) */
 
-/* ---------------------------------------------------------------- debug */
-void dbg(const char *s)
-{
-    while (*s) {
-        while (DBG_UART & 1) ;
-        DBG_UART = *s++;
-    }
-}
 
 /* ---------------------------------------------------------------- joystick */
 /* port 2 as keys: first move at once, then auto-repeat after 250 ms every
@@ -220,7 +213,6 @@ static void draw_list(uint8_t top, uint8_t sel)
 static const char *load_prg(dirent_t *e, uint16_t *start, uint16_t *end)
 {
     uint32_t c = e->clus, left = e->size;
-    uint8_t *dst = 0;
     uint16_t n, i;
     uint8_t s, first = 1;
 
@@ -233,19 +225,17 @@ static const char *load_prg(dirent_t *e, uint16_t *start, uint16_t *end)
             i = 0;
             if (first) {
                 *start = fat_buf[0] | (fat_buf[1] << 8);
-                if (*start < 0x0200 || *start + (uint32_t)e->size - 2 > 0xC000)
-                    return e_nofit;
-                dst = (uint8_t *)*start;
+                if (*start < 0x0200) return e_nofit;
+                ld_begin(*start);
                 i = 2;
                 first = 0;
             }
-            memcpy(dst, fat_buf + i, n - i);
-            dst += n - i;
+            if (ld_put(fat_buf + i, n - i)) return e_nofit;
             left -= n;
         }
         c = fat_next(c);
     }
-    *end = (uint16_t)dst;
+    *end = ld_dst;
     return 0;
 }
 
@@ -285,7 +275,6 @@ void main(void)
     uint16_t start, end;
 
     header();
-    dbg("C64 TN9K menu\r\n");
     status("INICIANDO SD...");
     /* A card left inside a transfer (a reset during a read, or the pins
      * floating during a JTAG reload: none of them power-cycles it) may miss
@@ -304,7 +293,7 @@ void main(void)
         hex2(msg + 14, r);
         status(msg);
         while (!(k = k_getin())) ;
-        if (k == K_STOP) run_program(0, 0);
+        if (k == K_STOP) run_basic();
         status("INICIANDO SD...");
     }
     SPI_CTRL = 1;                       /* SCK 3.9 MHz after the init */
@@ -314,15 +303,13 @@ void main(void)
         hex2(msg + 17, r);
         status(msg);
         while (k_getin() != K_STOP) ;
-        run_program(0, 0);
+        run_basic();
     }
-    dbg("fat ok\r\n");
     err = 0;
     if (efs_pending()) {                /* EasyFlash game saved: to the SD */
         status("GUARDANDO PARTIDA...");
         err = efs_save();
         if (!err) err = "PARTIDA GUARDADA";
-        dbg(err); dbg("\r\n");
     }
     open_dir(0);
     status(err ? err : (nent ? "" : "DIRECTORIO VACIO"));
@@ -335,7 +322,7 @@ void main(void)
         if (!k) continue;
         old_sel = sel;
         old_top = top;
-        if (k == K_STOP) run_program(0, 0);
+        if (k == K_STOP) run_basic();
         if (k == 'J') { JOYSWAP ^= 1; show_port(); joy_last = joy_read(); continue; }
         if (!nent) continue;
         if (k == K_DOWN && sel + 1 < nent) ++sel;
@@ -383,7 +370,7 @@ void main(void)
                     put(1, 0, is81 ? "DISCO .D81" : "DISCO .D64", 5);
                     status(nent > 1 ? "" : "DISCO SIN PROGRAMAS");
                 } else {
-                    status("ERROR AL LEER EL DISCO");
+                    status(e_read);
                     open_dir(cur_dir);
                 }
                 top = sel = 0;

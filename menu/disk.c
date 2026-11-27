@@ -67,11 +67,10 @@ uint8_t disk_open(dirent_t *img, uint8_t is_d81, dirent_t *ents, uint8_t max)
 const char *disk_load(dskent_t *e, uint16_t *start, uint16_t *end)
 {
     uint8_t t = e->track, s = e->sector, *b, first = 1, i, last;
-    uint8_t *dst = 0;
     uint16_t guard = 0;
 
     while (t) {
-        if (++guard > 3200) return "CADENA DEL DISCO ROTA";
+        if (++guard > 3200) return e_read;
         b = read_ts(t, s);
         if (!b) return e_read;
         t = b[0];
@@ -81,17 +80,13 @@ const char *disk_load(dskent_t *e, uint16_t *start, uint16_t *end)
         if (first) {
             *start = b[2] | (b[3] << 8);
             if (*start < 0x0200) return e_nofit;
-            dst = (uint8_t *)*start;
+            ld_begin(*start);
             i = 4;
             first = 0;
         }
-        if (last >= i) {
-            if ((uint16_t)dst + (last - i + 1) > 0xC000) return e_nofit;
-            memcpy(dst, b + i, last - i + 1);
-            dst += last - i + 1;
-        }
+        if (last >= i && ld_put(b + i, last - i + 1)) return e_nofit;
     }
     if (first) return e_empty;
-    *end = (uint16_t)dst;
+    *end = ld_dst;
     return 0;
 }

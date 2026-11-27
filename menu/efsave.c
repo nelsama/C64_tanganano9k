@@ -25,7 +25,6 @@
 #include "efsave.h"
 
 extern void status(const char *s);
-extern void dbg(const char *s);
 
 #define IO(a)       (*(volatile uint8_t *)(0xDE00 + (a)))
 #define DIRTY_L     IO(0x0C)

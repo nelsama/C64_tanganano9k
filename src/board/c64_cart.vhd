@@ -169,8 +169,11 @@ begin
               when 19 => if addr(7 downto 0) = 0 then
                            bank <= din(6 downto 0); md_off <= din(7);
                          end if;
-              when 32 => if addr(1 downto 0) = "00" then bank <= '0' & din(5 downto 0);
-                         elsif addr(1 downto 0) = "10" then efctl <= std_logic_vector(din(2 downto 0));
+              -- only $DE00 / $DE02 exactly (as KungFu Flash): CRTs saved
+              -- by a KFF carry its EAPI, which talks to $DE09 / $DE0A; a
+              -- mirrored decode made $DE0A a mode write (-> Ultimax, crash)
+              when 32 => if addr(7 downto 0) = 0 then bank <= '0' & din(5 downto 0);
+                         elsif addr(7 downto 0) = 2 then efctl <= std_logic_vector(din(2 downto 0));
                          end if;
               when others => null;
             end case;

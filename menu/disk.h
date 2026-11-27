@@ -19,4 +19,10 @@ uint8_t disk_open(dirent_t *img, uint8_t is_d81, dirent_t *ents, uint8_t max);
  * 0 = ok (start, end), else an error message */
 const char *disk_load(dskent_t *e, uint16_t *start, uint16_t *end);
 
+/* loader byte sink (crt0.s): RAM below $C000, bytes for $C000-$FFFF staged
+ * in die 1 and moved into place by run_program; ld_put returns 1 past $FFFF */
+extern uint16_t ld_dst;
+void __fastcall__ ld_begin(uint16_t start);
+uint8_t __fastcall__ ld_put(const uint8_t *src, uint16_t n);
+
 #endif

@@ -103,7 +103,7 @@ nombres 8.3). Si la SD no responde, cualquier tecla reintenta.
 | J | Joystick al puerto 1 / puerto 2 (se mantiene hasta apagar) |
 | RUN/STOP (Esc) | BASIC |
 
-- `.PRG` entre `$0200` y `$BFFF`; los que cargan en `$0801` se ejecutan con RUN.
+- `.PRG` entre `$0200` y `$FFFF` (lo que va de `$C000` en adelante pasa por la PSRAM y se copia al arrancar); los que cargan en `$0801` se ejecutan con RUN.
 - `.CRT` de los tipos de la tabla de arriba; otro tipo da "TIPO DE CRT NO
   SOPORTADO". S1 vuelve al menú.
 - EasyFlash: al volver al menú con S1 después de guardar en un juego, el menú
@@ -135,7 +135,7 @@ Está pensado para teclear a mano: el texto pegado pierde caracteres.
 
 | Función | Pin / botón |
 |---|---|
-| Reset | S1 |
+| Reset | S1, o pulsador externo entre el pin 86 y GND (banco de 1,8 V) |
 | RESTORE | S2 |
 | Joystick arriba / abajo / izquierda / derecha / disparo | 30 / 33 / 34 / 40 / 29 |
 | Segundo botón del joystick (POTX) | 35 |

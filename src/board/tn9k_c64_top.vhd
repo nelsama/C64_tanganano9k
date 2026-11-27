@@ -30,6 +30,7 @@ entity tn9k_c64_top is
   port (
     clk27       : in    std_logic;
     btn_s1_n    : in    std_logic;      -- reset
+    btn_rst_n   : in    std_logic;      -- external reset button (= S1)
     btn_s2_n    : in    std_logic;      -- RESTORE
     led_n       : out   std_logic_vector(5 downto 0);
 
@@ -111,7 +112,7 @@ begin
     port map (
       memclk => memclk, memclk_p => memclk_p, clk32 => clk32, sys_lock => sys_lock,
       clk_pix => clk_pix,
-      btn_s1_n => btn_s1_n, btn_s2_n => btn_s2_n, led_n => led_n,
+      btn_s1_n => btn_s1_n and btn_rst_n, btn_s2_n => btn_s2_n, led_n => led_n,
       q0 => q0, q1 => q1, q2 => q2,
       dbg_rgb => open, dbg_de => open, dbg_hs => open, dbg_vs => open,
       flash_cs_n => flash_cs_n, flash_clk => flash_clk,
