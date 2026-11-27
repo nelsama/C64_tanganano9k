@@ -20,7 +20,7 @@
 ; .D81): LOAD from device 8 reads the file from that same image. The
 ; vector ILOAD ($0330) points to a 26-byte stub that the FPGA shows at $DF00
 ; (IO2) in disk mode (segment STUB, built into c64_sys). For device 8 the
-; stub turns the menu ROM on and enters svc: the game's zero page $02-$23
+; stub turns the menu ROM on and enters svc: the game's zero page $02-$27
 ; and RAM $C000-$CFFF go to PSRAM die 1, the menu RAM saved at the launch
 ; comes back (FAT state, image directory), svc_load (main.c) loads the file
 ; with the usual loader, and everything is put back. Other devices: KERNAL.
@@ -42,7 +42,7 @@ DSKMODE     = $DE1B             ; bit 0: disk mode (stub at $DF00)
 STAGE_H     = $3E               ; staging: die 1 $3E0000-$3E3FFF
 MSNAP_M     = $40               ;   $3E4000 menu RAM $C000-$CFFF at launch
 GSAVE_M     = $50               ;   $3E5000 game RAM $C000-$CFFF in svc
-GZP_M       = $60               ;   $3E6000 game zero page $02-$23, name
+GZP_M       = $60               ;   $3E6000 game zero page $02-$27, name
 ILOAD       = $0330
 KLOAD       = $F4A5             ; KERNAL LOAD after the vector
 
@@ -193,26 +193,26 @@ _run_program:
         jsr         page_out
 @nod:   ldy         #$01
         lda         (c_sp),y
-        sta         $23             ; end high
+        sta         $27             ; end high
         dey
         lda         (c_sp),y
-        sta         $22             ; end low
+        sta         $26             ; end low
         sei
         bit         ld_hi
         bpl         :+
         lda         ld_hs           ; bytes for $C000+ (the C stack goes)
-        sta         $20
+        sta         $24
         lda         ld_hs+1
-        sta         $21
+        sta         $25
         jsr         hi_copy
 :       ldx         #tramp_end - tramp  ; copy the trampoline
 @cp:    lda         tramp-1,x
         sta         TRAMP-1,x
         dex
         bne         @cp
-        lda         $23
+        lda         $27
         sta         tr_endh - tramp + TRAMP
-        lda         $22
+        lda         $26
         sta         tr_endl - tramp + TRAMP
         pla
         sta         tr_run - tramp + TRAMP
@@ -269,7 +269,7 @@ svc:    ldx         #$00            ; game zero page + file name -> die 1
 @z:     lda         $00,x
         sta         DDATA
         inx
-        cpx         #$24
+        cpx         #$28
         bne         @z
         ldy         #$00
 @n:     lda         ($BB),y
@@ -281,7 +281,7 @@ svc:    ldx         #$00            ; game zero page + file name -> die 1
         jsr         page_out
         ldy         #MSNAP_M        ; menu RAM back
         jsr         page_in
-        ldx         #$22            ; the file name -> svc_name
+        ldx         #$26            ; the file name -> svc_name
         ldy         #GZP_M
         jsr         daddr
         ldx         #$00
@@ -310,13 +310,13 @@ svc:    ldx         #$00            ; game zero page + file name -> die 1
         pla
         bpl         @nohi
         pla                         ; staged bytes: first address
-        sta         $21
+        sta         $25
         pla
-        sta         $20
+        sta         $24
         lda         $AE             ; end
-        sta         $22
+        sta         $26
         lda         $AF
-        sta         $23
+        sta         $27
         jsr         hi_copy
         jmp         @zp
 @nohi:  pla
@@ -328,7 +328,7 @@ svc:    ldx         #$00            ; game zero page + file name -> die 1
 @zr:    lda         DDATA
         sta         $00,x
         inx
-        cpx         #$24
+        cpx         #$28
         bne         @zr
         pla                         ; result
         bne         :+
@@ -337,48 +337,50 @@ svc:    ldx         #$00            ; game zero page + file name -> die 1
         lda         #$00
 :       jmp         svc_tail
 
-; staged bytes to their place: $20/$21 = first address (>= $C000), $22/$23
-; = end ($0000: up to $FFFF). Uses the zero page $02-$21, IRQs off.
+; staged bytes to their place: $24/$25 = first address (>= $C000), $26/$27
+; = end ($0000: up to $FFFF). Uses the zero page $02-$23, IRQs off.
 hi_copy:
         ldx         #zr_end - zr - 1
 @c:     lda         zr,x
         sta         $02,x
         dex
         bpl         @c
-        lda         $21             ; DADDR = STAGE + (first - $C000)
+        lda         $25             ; DADDR = STAGE + (first - $C000)
         sec
         sbc         #$C0
         tay
-        ldx         $20
+        ldx         $24
         jsr         daddr
-        ldy         $20             ; pointer $20/$21 = page, Y = low byte
+        ldy         $24             ; pointer $24/$25 = page, Y = low byte
         lda         #$00
-        sta         $20
-        lda         #$35
-        sta         $01
+        sta         $24
         jmp         $0002
 
-; the loop, run at $0002: DDATA read with the I/O in ($01 = $35), written
-; with all RAM ($34)
+; the loop, run at $0002 (the menu ROM is gone while $01 <> $37: HIRAM = 0
+; maps out a 16K cartridge): DDATA read with the I/O in ($35), written with
+; all RAM ($34)
 zr:
         .org        $0002
+        lda         #$35
+        sta         $01
 zr_lp:  lda         DDATA
         dec         $01
-        sta         ($20),y
+        sta         ($24),y
         inc         $01
         iny
         bne         :+
-        inc         $21
-:       cpy         $22
+        inc         $25
+:       cpy         $26
         bne         zr_lp
-        lda         $21
-        cmp         $23
+        lda         $25
+        cmp         $27
         bne         zr_lp
-        inc         $01             ; $37: ROM back for the return
-        inc         $01
+        lda         #$37            ; ROM back for the return
+        sta         $01
         rts
         .reloc
 zr_end:
+        .assert     zr_end - zr <= $22, error, "zero-page loop too long"
 
 ; ---------------------------------------------------------------------------
 ; entry / exit of the service, at the end of the ROM: in ROMH ($A000+),

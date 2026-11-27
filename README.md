@@ -24,17 +24,19 @@ placa queda libre para otras aplicaciones. Está basado en FPGA64 / C64Nano.
 | Memoria | PSRAM integrada: 64 KB de RAM. ROMs (20 KB) en BSRAM dentro del bitstream |
 | Teclado | Terminal serie por el USB de la placa (115200 8N1) |
 | Joystick | Puerto 2 (o 1, tecla J del menú), con segundo botón por POTX |
-| Menú | Cartucho de 16 KB en BSRAM: navega la microSD (FAT16/FAT32), carga `.PRG` y `.CRT` |
+| Menú | Cartucho de 16 KB en BSRAM: navega la microSD (FAT16/FAT32), carga `.PRG` y `.CRT`, abre `.D64` / `.D81` |
+| Modo disco | Tras arrancar un programa de un `.D64` / `.D81`, `LOAD` al dispositivo 8 lee de esa imagen (juegos multiparte) |
 | Cartuchos | Normal 8K/16K/Ultimax, Ocean, C64GS/System 3, Magic Desk, EasyFlash; imagen en el segundo chip de PSRAM |
 | EasyFlash | Chips de flash emulados para EAPI: las partidas se guardan en `EFSAVES.DAT` de la SD |
 
-Uso de la FPGA: 8071 / 8640 de lógica (94 %), 26 / 26 BSRAM (18 de ellas las
-ROMs y el menú), 4262 / 4320 CLS: llena. Cumple tiempos con la opción de
-colocación 2 de Gowin (el reloj de 31,5 MHz del C64 llega a 36 MHz). Sin
+Uso de la FPGA: 8130 / 8640 de lógica (95 %), 26 / 26 BSRAM (22 de ellas las
+ROMs y el menú), 4264 / 4320 CLS: llena. Cumple tiempos con la opción de
+colocación 2 de Gowin (el reloj de 31,5 MHz del C64 llega a 33 MHz). Sin
 emulación del lápiz óptico del VIC. NetSID (`src/sound/netsid`) queda como SID
 alternativo más pequeño (~1200 de lógica menos), no se compila.
 
-Sin disquetera emulada (sí puerto IEC para una real), casete, REU ni NTSC; ver
+Sin disquetera emulada (sí LOAD desde imágenes y puerto IEC para una real),
+casete, REU ni NTSC; ver
 [docs/factibilidad.md](docs/factibilidad.md).
 
 ## Qué necesitas
@@ -104,6 +106,8 @@ nombres 8.3). Si la SD no responde, cualquier tecla reintenta.
 | RUN/STOP (Esc) | BASIC |
 
 - `.PRG` entre `$0200` y `$FFFF` (lo que va de `$C000` en adelante pasa por la PSRAM y se copia al arrancar); los que cargan en `$0801` se ejecutan con RUN.
+- `.D64` / `.D81`: se abren como una carpeta con sus programas (y archivos
+  SEQ / USR); RETURN carga y arranca el elegido, sin KERNAL ni disquetera.
 - `.CRT` de los tipos de la tabla de arriba; otro tipo da "TIPO DE CRT NO
   SOPORTADO". S1 vuelve al menú.
 - EasyFlash: al volver al menú con S1 después de guardar en un juego, el menú
@@ -145,6 +149,25 @@ Está pensado para teclear a mano: el texto pegado pierde caracteres.
 
 Los pines son de 3,3 V. Joystick y botones son activos a 0, con pull-up. El
 audio PWM necesita un filtro RC.
+
+### Modo disco (LOAD desde la imagen)
+
+Al arrancar un programa de un `.D64` / `.D81` queda activo el modo disco:
+cada `LOAD` al dispositivo 8 (del juego o escrito en BASIC) lee el archivo
+de esa misma imagen. Así funcionan los juegos multiparte que cargan sus
+partes con el `LOAD` del KERNAL.
+
+- Nombres con `0:`, sufijo `,S` / `,P` (se ignora), comodines `?` y `*`.
+  `LOAD"X",8` carga en `$0801`; `LOAD"X",8,1` en la dirección del archivo.
+- Cómo funciona: el vector `ILOAD` ($0330) apunta a una rutina de 26 bytes
+  que la FPGA muestra en `$DF00`. Para el dispositivo 8 enciende la ROM del
+  menú, guarda la página cero y `$C000-$CFFF` del juego en la PSRAM, trae el
+  estado del menú (FAT, directorio de la imagen) y carga con el código de
+  siempre; después lo deja todo como estaba. Otros dispositivos: KERNAL.
+- No sirve para juegos con cargador rápido propio ni discos protegidos (para
+  eso, disquetera real o SD2IEC por el bus IEC). Sin `LOAD"$",8` ni `SAVE`.
+- Mientras está activo, la unidad 8 del bus IEC no se usa para `LOAD`. El
+  reset (S1 o pin 86) lo desactiva.
 
 ### Disquetera real (bus IEC)
 
@@ -205,6 +228,19 @@ el último cuadro HDMI en `build/sim/c64/frame.ppm`. `FASTBOOT=1` acorta la
 prueba de RAM del KERNAL en una copia de las ROMs; sin él, el arranque
 tarda unos 2 s simulados. `TRACE=n` vuelca los últimos n accesos a memoria.
 Unos 300 ms de simulación tardan ~20 minutos.
+
+## Pendientes / problemas conocidos
+
+- **Empire Strikes Back (`empire-strikes-back.d64`)**: carga, pasa un
+  instante por BASIC y queda en negro; su descompresor (Exomizer, parte 1)
+  no termina. En el emulador 6502 de prueba la carga queda idéntica al
+  archivo y el juego llega al título. Es el primer caso que junta modo disco
+  y datos por encima de `$C000` (Corescape: datos sobre `$C000` sin modo
+  disco, funciona; Pacman: modo disco sin `$C000`, funciona). Próxima
+  prueba: el mismo programa extraído a `.PRG` y cargado desde una carpeta.
+- `SAVE` a la imagen (récords de Pacman, etc.): no implementado.
+- Juegos EasyFlash guardados por un KungFu Flash traen el EAPI del KFF:
+  arrancan, pero no pueden guardar (habría que sustituir su EAPI al cargar).
 
 ## Arquitectura
 
