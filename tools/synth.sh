@@ -12,8 +12,8 @@
 #   PLACE_OPT / ROUTE_OPT   Gowin -place_option (default 2: needed to meet
 #           timing with the FPGA ~99 % full) / -route_option (default 0)
 #
-# Sources: every .vhd under src/ (except src/sound/netsid, kept for
-# reference) and the Verilog of src/c64 (CIA, SID).
+# Sources: every .vhd under src/ except src/sound/netsid (alternative SID,
+# not built) and the Verilog of src/c64 (CIA, SID).
 set -euo pipefail
 GW_SH=${GW_SH:-/c/Gowin/Gowin_V1.9.12.03_x64/IDE/bin/gw_sh.exe}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

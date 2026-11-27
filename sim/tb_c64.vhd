@@ -39,6 +39,7 @@ architecture sim of tb_c64 is
   signal rgb      : std_logic_vector(23 downto 0);
   signal de, hs, vs : std_logic;
   signal done     : boolean := false;
+  signal iec      : std_logic_vector(3 downto 0) := (others => 'H');   -- pull-ups
   signal d_ce, d_we, d_rstn : std_logic;
   signal d_addr   : unsigned(15 downto 0);
   signal d_sel    : std_logic_vector(1 downto 0);
@@ -101,6 +102,7 @@ begin
       flash_cs_n => fl_cs, flash_clk => fl_ck, flash_mosi => fl_di, flash_miso => fl_do,
       uart_rx => '1', uart_tx => open,
       sd_sck => open, sd_mosi => open, sd_cs_n => open, sd_miso => '1',
+      iec_atn => iec(0), iec_clk => iec(1), iec_data => iec(2), iec_reset => iec(3),
       joy_up => '1', joy_down => '1', joy_left => '1', joy_right => '1', joy_fire => '1',
       joy_fire2 => '1',
       audio_l => open, audio_r => open,

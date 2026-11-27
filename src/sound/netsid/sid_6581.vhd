@@ -51,8 +51,8 @@ entity sid6581 is
 		di					: in std_logic_vector(7 downto 0);	-- data in (to chip)
 		do					: out std_logic_vector(7 downto 0);	-- data out	(from chip)
 
-		pot_x				: in std_logic;	-- paddle input-X
-		pot_y				: in std_logic;	-- paddle input-Y
+		pot_x				: in std_logic_vector(7 downto 0);	-- POTX value (TN9K: 8 bit, no ADC)
+		pot_y				: in std_logic_vector(7 downto 0);	-- POTY value
 		audio_out		: out std_logic;		-- this line holds the audio-signal in PWM format
 		audio_data	: out std_logic_vector(17 downto 0);
 
@@ -204,21 +204,10 @@ begin
 			dac_o     => audio_out
 		);
 
-	paddle_x: pwm_sdadc
-		port map (
-			clk			=> clk32,
-			reset			=> reset,
-			ADC_out 	=> Misc_PotX,
-			ADC_in 		=> pot_x
-		);
-
-	paddle_y: pwm_sdadc
-		port map (
-			clk			=> clk32,
-			reset			=> reset,
-			ADC_out 	=> Misc_PotY,
-			ADC_in 		=> pot_y
-		);
+	-- TN9K: POTX / POTY come as 8-bit values from the C64 core (paddle
+	-- ADCs removed; the second fire button reads through POTX)
+	Misc_PotX <= pot_x;
+	Misc_PotY <= pot_y;
 
 	sid_voice_1: netsid_voice
 		port map(

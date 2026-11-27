@@ -12,7 +12,7 @@ static uint32_t cache_lba = 0xFFFFFFFFUL;
 static uint8_t  cache_dirty;
 static uint32_t fat_lba, root_lba, data_lba, root_clus, fat_size, nclus;
 static uint16_t root_secs;
-static uint8_t  is32, nfats;
+static uint8_t  is32, nfats, clshift;      /* log2(cluster bytes) */
 static uint32_t fsinfo_lba;                 /* FAT32 FSInfo sector, 0 = none */
 
 static uint16_t le16(const uint8_t *p) { return p[0] | ((uint16_t)p[1] << 8); }
@@ -68,6 +68,7 @@ uint8_t fat_mount(void)
         if (!is_bpb(fat_buf)) return 3;
     }
     fat_spc   = fat_buf[13];
+    for (clshift = 9; (1 << (clshift - 9)) < fat_spc; ++clshift) ;
     fat_lba   = part + le16(fat_buf + 14);
     rootent   = le16(fat_buf + 17);
     fatsz     = le16(fat_buf + 22);
@@ -78,7 +79,7 @@ uint8_t fat_mount(void)
     {                                           /* clusters, for allocation */
         uint32_t tot = le16(fat_buf + 19);
         if (tot == 0) tot = le32(fat_buf + 32);
-        nclus = (tot - (root_lba - part) - ((rootent + 15) >> 4)) / fat_spc + 2;
+        nclus = ((tot - (root_lba - part) - ((rootent + 15) >> 4)) >> (clshift - 9)) + 2;
     }
     root_secs = (rootent + 15) >> 4;
     data_lba  = root_lba + root_secs;
@@ -117,41 +118,64 @@ uint32_t fat_next_raw(uint32_t clus)
     return is32 ? le32(e) & 0x0FFFFFFFUL : le16(e);
 }
 
-uint8_t fat_readdir(uint32_t clus, dirent_t *ents, uint8_t max)
+/* ---------------------------------------------------------------- walk */
+/* calls cb for every 32-byte entry of directory 'clus' (0 = root), also
+ * the deleted ones and the end marker; stops when cb returns non-zero
+ * (that value is returned) or at the end of the directory (0). The entry
+ * is in fat_buf, at sector w_lba offset w_off. */
+static uint32_t w_lba;
+static uint16_t w_off;
+
+static uint8_t walk(uint32_t clus, uint8_t (*cb)(uint8_t *e))
 {
-    uint32_t lba;
     uint16_t nsec;          /* sectors left in this cluster / root region */
-    uint8_t  n = 0, *e;
-    uint16_t i;
+    uint8_t  r;
 
     if (clus == 0 && is32) clus = root_clus;
-    if (clus == 0) { lba = root_lba; nsec = root_secs; }
-    else           { lba = fat_clus_lba(clus); nsec = fat_spc; }
-
+    if (clus == 0) { w_lba = root_lba; nsec = root_secs; }
+    else           { w_lba = fat_clus_lba(clus); nsec = fat_spc; }
     for (;;) {
         if (nsec == 0) {
-            if (clus == 0) break;                   /* end of FAT16 root */
+            if (clus == 0) return 0;                /* end of FAT16 root */
             clus = fat_next(clus);
-            if (clus == FAT_EOC) break;
-            lba = fat_clus_lba(clus);
+            if (clus == FAT_EOC) return 0;
+            w_lba = fat_clus_lba(clus);
             nsec = fat_spc;
         }
-        if (sd_read_sector(lba, fat_buf)) break;
-        ++lba; --nsec;
-        for (i = 0; i < 512; i += 32) {
-            e = fat_buf + i;
-            if (e[0] == 0) return n;                /* end of directory */
-            if (e[0] == 0xE5) continue;             /* deleted */
-            if (e[11] == 0x0F || (e[11] & 0x08)) continue;  /* LFN, label */
-            if (e[0] == '.' && e[1] == ' ') continue;       /* "." */
-            memcpy(ents[n].name, e, 11);
-            ents[n].attr = e[11];
-            ents[n].clus = le16(e + 26) | ((uint32_t)le16(e + 20) << 16);
-            ents[n].size = le32(e + 28);
-            if (++n == max) return n;
+        if (sd_read_sector(w_lba, fat_buf)) return 0;
+        for (w_off = 0; w_off < 512; w_off += 32) {
+            if ((r = cb(fat_buf + w_off))) return r;
+            if (fat_buf[w_off] == 0) return 0;      /* end of directory */
         }
+        ++w_lba; --nsec;
     }
-    return n;
+}
+
+static dirent_t *w_ents;
+static uint8_t   w_n, w_max;
+
+static void fill(dirent_t *d, const uint8_t *e)
+{
+    d->attr = e[11];
+    d->clus = le16(e + 26) | ((uint32_t)le16(e + 20) << 16);
+    d->size = le32(e + 28);
+}
+
+static uint8_t cb_list(uint8_t *e)
+{
+    if (e[0] == 0 || e[0] == 0xE5) return 0;    /* end, deleted */
+    if (e[11] == 0x0F || (e[11] & 0x08)) return 0;  /* LFN, label */
+    if (e[0] == '.' && e[1] == ' ') return 0;   /* "." */
+    memcpy(w_ents[w_n].name, e, 11);
+    fill(&w_ents[w_n], e);
+    return ++w_n == w_max;
+}
+
+uint8_t fat_readdir(uint32_t clus, dirent_t *ents, uint8_t max)
+{
+    w_ents = ents; w_n = 0; w_max = max;
+    walk(clus, cb_list);
+    return w_n;
 }
 
 /* ------------------------------------------------------------------ write */
@@ -171,43 +195,28 @@ static uint8_t fat_set(uint32_t clus, uint32_t val)
 }
 
 /* entry of 'name' in the root directory: returns 0 if found (*e filled),
- * else 1, with the first free entry position in *flba / *foff (0 = none) */
+ * else 1, with the first free entry position in free_lba / free_off
+ * (free_lba = 0: none) */
 static uint32_t free_lba;
 static uint16_t free_off;
+static const char *w_name;
+
+static uint8_t cb_find(uint8_t *e)
+{
+    if (e[0] == 0 || e[0] == 0xE5) {
+        if (!free_lba) { free_lba = w_lba; free_off = w_off; }
+        return 0;
+    }
+    return memcmp(e, w_name, 11) == 0 && !(e[11] & 0x18);
+}
 
 uint8_t fat_find_root(const char *name, dirent_t *e)
 {
-    uint32_t clus = is32 ? root_clus : 0, lba;
-    uint16_t nsec, i;
-    uint8_t *d;
-
     free_lba = 0;
-    if (clus == 0) { lba = root_lba; nsec = root_secs; }
-    else           { lba = fat_clus_lba(clus); nsec = fat_spc; }
-    for (;;) {
-        if (nsec == 0) {
-            if (clus == 0) return 1;
-            clus = fat_next(clus);
-            if (clus == FAT_EOC) return 1;
-            lba = fat_clus_lba(clus);
-            nsec = fat_spc;
-        }
-        if (sd_read_sector(lba, fat_buf)) return 1;
-        for (i = 0; i < 512; i += 32) {
-            d = fat_buf + i;
-            if (d[0] == 0 || d[0] == 0xE5) {
-                if (!free_lba) { free_lba = lba; free_off = i; }
-                if (d[0] == 0) return 1;
-                continue;
-            }
-            if (memcmp(d, name, 11) == 0 && !(d[11] & 0x18)) {
-                e->clus = le16(d + 26) | ((uint32_t)le16(d + 20) << 16);
-                e->size = le32(d + 28);
-                return 0;
-            }
-        }
-        ++lba; --nsec;
-    }
+    w_name = name;
+    if (!walk(0, cb_find)) return 1;
+    fill(e, fat_buf + w_off);
+    return 0;
 }
 
 /* creates 'name' (size bytes, contents undefined) in the root directory
@@ -215,11 +224,10 @@ uint8_t fat_find_root(const char *name, dirent_t *e)
 uint8_t fat_create_root(const char *name, uint32_t size, dirent_t *e)
 {
     uint32_t need, c, prev = 0, first = 0;
-    uint32_t clbytes = (uint32_t)fat_spc << 9;
     uint8_t *d;
 
     if (!free_lba) return 2;                    /* root directory full */
-    need = (size + clbytes - 1) / clbytes;
+    need = (size + ((uint32_t)fat_spc << 9) - 1) >> clshift;
     c = 2;                                      /* FAT32: FSInfo next free hint */
     if (fsinfo_lba && !sd_read_sector(fsinfo_lba, fat_buf)
         && fat_buf[0] == 'R' && fat_buf[1] == 'R') {
@@ -268,7 +276,7 @@ static uint32_t cur_first, cur_clus, cur_idx;
 
 uint32_t fat_file_lba(uint32_t clus, uint32_t off)
 {
-    uint32_t n = off / ((uint32_t)fat_spc << 9);
+    uint32_t n = off >> clshift;
     if (clus != cur_first || n < cur_idx) {
         cur_first = cur_clus = clus;
         cur_idx = 0;

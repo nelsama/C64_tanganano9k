@@ -66,6 +66,13 @@ entity c64_sys is
     uart_rx     : in    std_logic;
     uart_tx     : out   std_logic;
 
+    -- IEC serial bus (disk drive port): open drain, '0' or released ('Z'),
+    -- through a 5 V <-> 3.3 V open-drain level shifter
+    iec_atn     : inout std_logic;
+    iec_clk     : inout std_logic;
+    iec_data    : inout std_logic;
+    iec_reset   : inout std_logic;
+
     -- microSD (SPI mode), read by the menu cartridge through $DE00
     sd_sck      : out   std_logic;
     sd_mosi     : out   std_logic;
@@ -152,6 +159,8 @@ architecture rtl of c64_sys is
   signal c_iodata  : unsigned(7 downto 0);
   signal joy_swap  : std_logic;
   signal joy_p1, joy_p2 : std_logic_vector(6 downto 0);
+  signal iec_atn_o, iec_clk_o, iec_data_o : std_logic;
+  signal iec_clk_s, iec_data_s : std_logic_vector(1 downto 0) := "11";
   signal pot_p1, pot_p2 : std_logic_vector(7 downto 0);
   signal phi2_n    : std_logic;
   signal ioe, roml : std_logic;
@@ -268,6 +277,21 @@ begin
   pot_p2 <= x"FF" when joy_fire2 = '0' and joy_swap = '0' else x"00";
   pot_p1 <= x"FF" when joy_fire2 = '0' and joy_swap = '1' else x"00";
 
+  -- IEC bus: the core gives / takes line levels ('1' = released). Open
+  -- drain outputs, inputs synchronised. RESET follows the C64 reset (the
+  -- drive resets with S1 and when a cartridge starts).
+  iec_atn   <= '0' when iec_atn_o  = '0' else 'Z';
+  iec_clk   <= '0' when iec_clk_o  = '0' else 'Z';
+  iec_data  <= '0' when iec_data_o = '0' else 'Z';
+  iec_reset <= '0' when core_rstn  = '0' else 'Z';
+  process(clk32)
+  begin
+    if rising_edge(clk32) then
+      iec_clk_s  <= iec_clk_s(0) & iec_clk;
+      iec_data_s <= iec_data_s(0) & iec_data;
+    end if;
+  end process;
+
   u_c64 : entity work.fpga64_sid_iec
     port map (
       clk32 => clk32, reset_n => core_rstn, bios => "00",
@@ -298,8 +322,9 @@ begin
       pb_i => x"FF", pb_o => open, pa2_i => '1', pa2_o => open, pc2_n_o => open,
       flag2_n_i => '1', sp2_i => '1', sp2_o => open, sp1_i => '1', sp1_o => open,
       cnt2_i => '1', cnt2_o => open, cnt1_i => '1', cnt1_o => open,
-      iec_data_o => open, iec_data_i => '1', iec_clk_o => open, iec_clk_i => '1',
-      iec_atn_o => open,
+      iec_data_o => iec_data_o, iec_data_i => iec_data_s(1),
+      iec_clk_o => iec_clk_o, iec_clk_i => iec_clk_s(1),
+      iec_atn_o => iec_atn_o,
       c64rom_addr => (others => '0'), c64rom_data => (others => '0'), c64rom_wr => '0',
       cass_motor => open, cass_write => open, cass_sense => '1', cass_read => '1');
 

@@ -28,11 +28,13 @@ placa queda libre para otras aplicaciones. Está basado en FPGA64 / C64Nano.
 | Cartuchos | Normal 8K/16K/Ultimax, Ocean, C64GS/System 3, Magic Desk, EasyFlash; imagen en el segundo chip de PSRAM |
 | EasyFlash | Chips de flash emulados para EAPI: las partidas se guardan en `EFSAVES.DAT` de la SD |
 
-Uso de la FPGA: 8178 / 8640 de lógica (95 %), 26 / 26 BSRAM (18 de ellas las
-ROMs y el menú), 4280 / 4320 CLS: **llena**. Cumple tiempos con la opción de
-colocación 2 de Gowin (el reloj de 31,5 MHz del C64 llega a 37 MHz).
+Uso de la FPGA: 8071 / 8640 de lógica (94 %), 26 / 26 BSRAM (18 de ellas las
+ROMs y el menú), 4262 / 4320 CLS: llena. Cumple tiempos con la opción de
+colocación 2 de Gowin (el reloj de 31,5 MHz del C64 llega a 36 MHz). Sin
+emulación del lápiz óptico del VIC. NetSID (`src/sound/netsid`) queda como SID
+alternativo más pequeño (~1200 de lógica menos), no se compila.
 
-Sin unidad de disco, casete, REU ni NTSC; ver
+Sin disquetera emulada (sí puerto IEC para una real), casete, REU ni NTSC; ver
 [docs/factibilidad.md](docs/factibilidad.md).
 
 ## Qué necesitas
@@ -138,10 +140,31 @@ Está pensado para teclear a mano: el texto pegado pierde caracteres.
 | Joystick arriba / abajo / izquierda / derecha / disparo | 30 / 33 / 34 / 40 / 29 |
 | Segundo botón del joystick (POTX) | 35 |
 | microSD (SCK / CMD / CS / DAT0) | 36 / 37 / 38 / 39 (zócalo de la placa) |
+| Bus IEC de la disquetera: ATN / CLK / DATA / RESET | 25 / 26 / 27 / 28 (drenador abierto, con adaptador de nivel) |
 | Audio PWM izquierdo / derecho (mono) | 77 / 76 |
 
 Los pines son de 3,3 V. Joystick y botones son activos a 0, con pull-up. El
 audio PWM necesita un filtro RC.
+
+### Disquetera real (bus IEC)
+
+Una 1541/1571/1581 o un SD2IEC se conectan a los pines 25-28 a través de un
+adaptador de nivel bidireccional de drenador abierto (módulo de 4 canales con
+BSS138, como los de I2C): lado de 3,3 V a la placa, lado de 5 V a la
+disquetera. **Nunca directo: el bus IEC es de 5 V.**
+
+| DIN-6 de la disquetera | Señal | Tang Nano 9K (por el adaptador) |
+|---|---|---|
+| 1 | SRQ | sin conectar |
+| 2 | GND | GND |
+| 3 | ATN | 25 |
+| 4 | CLK | 26 |
+| 5 | DATA | 27 |
+| 6 | RESET | 28 (opcional: la disquetera se reinicia con el C64) |
+
+El adaptador necesita 3,3 V (LV) y 5 V (HV) de referencia; el pin de 5 V de la
+placa sirve. Con la disquetera conectada, `LOAD"*",8,1` y los cargadores
+rápidos funcionan como en un C64.
 
 ### LEDs
 
@@ -213,6 +236,8 @@ Más detalle en [docs/factibilidad.md](docs/factibilidad.md).
   de uso no comercial.
 - **C64Nano** (adaptación a Gowin, integración): Stefan Voss, GPL-3.0.
 - **CIA, SID y mejoras del núcleo**: MiSTer (Alexey Melnikov, Dar y otros), GPL.
+- **NetSID** (alternativa, no compilada): Jan Derogee, ver `src/sound/netsid/CREDITS`.
+- **Librerías SD y SPI del menú**: sdcard-spi-6502-cc65 y spi-6502-cc65 (Nelson Figueroa).
 - **Controlador PSRAM**: basado en
   [psram-tang-nano-9k](https://github.com/zf3/psram-tang-nano-9k) de Feng Zhou
   ([Apache 2.0](LICENSE-APACHE-2.0.txt)).

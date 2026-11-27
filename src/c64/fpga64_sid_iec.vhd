@@ -535,7 +535,7 @@ vic: entity work.video_vicii_656x
 generic map (
 	registeredAddress => true,
 	emulateRefresh => true,
-	emulateLightpen => true,
+	emulateLightpen => false,          -- TN9K port: no light pen (space)
 	emulateGraphics => true
 )			
 port map (

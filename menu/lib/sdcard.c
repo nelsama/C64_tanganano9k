@@ -140,43 +140,42 @@ uint8_t sd_init(void) {
     return SD_OK;
 }
 
-uint8_t sd_read_sector(uint32_t sector, uint8_t *buf) {
+/* C64 TN9K: CMD17 up to the data token, the 512 data bytes follow (CS
+ * stays low); shared with the menu's streaming CRT loader */
+uint8_t sd_read_begin(uint32_t sector) {
     uint8_t r;
     uint16_t i;
-    
-    /* Si no es SDHC, convertir sector a dirección byte */
+
+    /* Si no es SDHC, convertir sector a direccion byte */
     if (sd_type_var != 2) {
         sector <<= 9;  /* *512 */
     }
-    
+
     cs_low();
     r = sd_cmd(CMD17, sector, 0xFF);
-    
-    if (r != 0x00) {
-        cs_high();
-        return SD_ERROR_CMD;
+    if (r == 0x00) {
+        /* Esperar token de datos (0xFE) */
+        for (i = 0; i < 5000; i++) {
+            if (spi_transfer(0xFF) == 0xFE) return SD_OK;
+        }
     }
-    
-    /* Esperar token de datos (0xFE) */
-    for (i = 0; i < 5000; i++) {
-        r = spi_transfer(0xFF);
-        if (r == 0xFE) break;
-    }
-    if (r != 0xFE) {
-        cs_high();
-        return SD_ERROR_TIMEOUT;
-    }
-    
+    cs_high();
+    return SD_ERROR_CMD;
+}
+
+uint8_t sd_read_sector(uint32_t sector, uint8_t *buf) {
+    if (sd_read_begin(sector)) return SD_ERROR_CMD;
+
     /* Leer 512 bytes (ASM optimizado) */
     sd_read_block(buf);
-    
+
     /* Descartar CRC (2 bytes) */
     spi_transfer(0xFF);
     spi_transfer(0xFF);
-    
+
     cs_high();
     spi_transfer(0xFF);
-    
+
     return SD_OK;
 }
 

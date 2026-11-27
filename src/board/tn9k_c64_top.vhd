@@ -45,6 +45,12 @@ entity tn9k_c64_top is
     uart_rx     : in    std_logic;
     uart_tx     : out   std_logic;
 
+    -- IEC serial bus (disk drive), open drain, needs a level shifter
+    iec_atn     : inout std_logic;
+    iec_clk     : inout std_logic;
+    iec_data    : inout std_logic;
+    iec_reset   : inout std_logic;
+
     -- microSD slot (SPI mode)
     sd_sck      : out   std_logic;
     sd_cmd      : out   std_logic;      -- MOSI
@@ -112,6 +118,7 @@ begin
       flash_mosi => flash_mosi, flash_miso => flash_miso,
       uart_rx => uart_rx, uart_tx => uart_tx,
       sd_sck => sd_sck, sd_mosi => sd_cmd, sd_cs_n => sd_cs, sd_miso => sd_dat0,
+      iec_atn => iec_atn, iec_clk => iec_clk, iec_data => iec_data, iec_reset => iec_reset,
       joy_up => joy_up, joy_down => joy_down, joy_left => joy_left,
       joy_right => joy_right, joy_fire => joy_fire, joy_fire2 => joy_fire2,
       audio_l => audio_l, audio_r => audio_r,

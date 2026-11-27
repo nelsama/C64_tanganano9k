@@ -53,6 +53,9 @@ uint8_t sd_init(void);
  */
 uint8_t sd_read_sector(sector_t sector, uint8_t *buffer);
 
+/* C64 TN9K: CMD17 up to the data token (CS low, 512 bytes + CRC follow) */
+uint8_t sd_read_begin(uint32_t sector);
+
 /**
  * Escribe un sector de 512 bytes
  * @param sector Número de sector (LBA)

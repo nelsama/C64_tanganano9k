@@ -35,6 +35,17 @@ IO_PORT "tmds_d_p[1]" PULL_MODE=NONE DRIVE=8;
 IO_LOC "tmds_d_p[2]" 75,74;
 IO_PORT "tmds_d_p[2]" PULL_MODE=NONE DRIVE=8;
 
+// --- IEC serial bus (disk drive port), open drain: 3.3 V side of a level
+//     shifter (BSS138 type, as for I2C); the drive pulls the 5 V side up ----
+IO_LOC "iec_atn" 25;
+IO_PORT "iec_atn" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC "iec_clk" 26;
+IO_PORT "iec_clk" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC "iec_data" 27;
+IO_PORT "iec_data" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC "iec_reset" 28;
+IO_PORT "iec_reset" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+
 // --- microSD slot (SPI mode) -----------------------------------------------
 IO_LOC "sd_sck" 36;
 IO_PORT "sd_sck" IO_TYPE=LVCMOS33 DRIVE=8;

@@ -22,5 +22,5 @@ create_clock -name clk_pix  -period 31.746 -waveform {0 15.873}     [get_nets {c
 set_clock_groups -asynchronous -group [get_clocks {clk27}] -group [get_clocks {memclk memclk_p clk32}] -group [get_clocks {clk157 clk_pix}]
 
 // asynchronous inputs (sampled / synchronised)
-set_false_path -from [get_ports {btn_s1_n btn_s2_n uart_rx flash_miso sd_dat0}]
+set_false_path -from [get_ports {btn_s1_n btn_s2_n uart_rx flash_miso sd_dat0 iec_clk iec_data iec_atn iec_reset}]
 set_false_path -from [get_ports {joy_up joy_down joy_left joy_right joy_fire joy_fire2}]

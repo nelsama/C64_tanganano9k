@@ -1,6 +1,7 @@
 /* main.c : TN9K C64 menu. Lists the microSD (FAT16/FAT32, 8.3 names),
  * enters directories, loads .PRG files into RAM and runs them, and starts
- * .CRT cartridges (crt.c).
+ * .CRT cartridges (crt.c), and opens .D64 / .D81 images as folders of
+ * programs (disk.c).
  *
  *   CRSR up/down    move          CRSR left/right  page
  *   RETURN          open / load   RUN/STOP         BASIC
@@ -16,6 +17,7 @@
 #include "fat.h"
 #include "crt.h"
 #include "efsave.h"
+#include "disk.h"
 
 #define SCREEN      ((uint8_t *)0x0400)
 #define COLOR       ((uint8_t *)0xD800)
@@ -27,7 +29,7 @@
 #define JOYSWAP     (*(volatile uint8_t *)0xDE0B)
 #define JIFFY       (*(volatile uint8_t *)0x00A2)   /* KERNAL clock, 1/60 s */
 
-#define MAXENT      112
+#define MAXENT      110
 #define LIST_ROW    3
 #define LIST_ROWS   18
 
@@ -41,10 +43,16 @@
 extern unsigned char k_getin(void);
 extern void run_program(unsigned end, unsigned char autorun);
 
+/* messages shared with disk.c */
+const char e_nofit[] = "NO CABE: SOLO $0200-$BFFF";
+const char e_read[]  = "ERROR DE LECTURA";
+const char e_empty[] = "ARCHIVO VACIO";
+
 static dirent_t ents[MAXENT];
 static uint8_t  order[MAXENT];
 static uint8_t  nent;
 static uint32_t cur_dir;
+static uint8_t  in_img;          /* the list is a disk image (dskent_t) */
 
 /* ---------------------------------------------------------------- debug */
 void dbg(const char *s)
@@ -163,6 +171,20 @@ static void draw_entry(uint8_t row, uint8_t i, uint8_t sel)
 
     memset(line, ' ', 40);
     line[40] = 0;
+    if (in_img) {                   /* program of a disk image */
+        dskent_t *d = (dskent_t *)e;
+        if (i == 0) memcpy(line + 2, "..", 2);
+        else {
+            uint16_t b = d->blocks;
+            for (k = 0; k < 16; ++k)
+                line[2 + k] = d->name[k] == (char)0xA0 ? ' ' : d->name[k];
+            for (k = 24; k >= 20; --k) { line[k] = '0' + b % 10; b /= 10; if (!b) break; }
+        }
+        put(row + LIST_ROW, 0, line, i ? 1 : 3);
+        if (sel)
+            for (k = 0; k < 40; ++k) SCREEN[o + k] |= 0x80;
+        return;
+    }
     memcpy(line + 2, e->name, 8);
     if (e->name[8] != ' ') { line[10] = '.'; memcpy(line + 11, e->name + 8, 3); }
     if (is_dir(i)) memcpy(line + 16, "<DIR>", 5);
@@ -171,7 +193,8 @@ static void draw_entry(uint8_t row, uint8_t i, uint8_t sel)
         line[22] = 'K';
         for (k = 21; k >= 16; --k) { line[k] = '0' + b % 10; b /= 10; if (!b) break; }
     }
-    put(row + LIST_ROW, 0, line, is_dir(i) ? 3 : (ext_is(i, "PRG") ? 1 : (ext_is(i, "CRT") ? 7 : 15)));
+    put(row + LIST_ROW, 0, line, is_dir(i) ? 3 : (ext_is(i, "PRG") ? 1 : (ext_is(i, "CRT") ? 7 :
+        (ext_is(i, "D64") || ext_is(i, "D81") ? 5 : 15))));
     if (sel)
         for (k = 0; k < 40; ++k) SCREEN[o + k] |= 0x80;
 }
@@ -201,17 +224,17 @@ static const char *load_prg(dirent_t *e, uint16_t *start, uint16_t *end)
     uint16_t n, i;
     uint8_t s, first = 1;
 
-    if (left < 3) return "ARCHIVO VACIO";
+    if (left < 3) return e_empty;
     while (left) {
         if (c < 2 || c == FAT_EOC) return "CADENA FAT CORTA";
         for (s = 0; s < fat_spc && left; ++s) {
-            if (sd_read_sector(fat_clus_lba(c) + s, fat_buf)) return "ERROR DE LECTURA";
+            if (sd_read_sector(fat_clus_lba(c) + s, fat_buf)) return e_read;
             n = left > 512 ? 512 : (uint16_t)left;
             i = 0;
             if (first) {
                 *start = fat_buf[0] | (fat_buf[1] << 8);
                 if (*start < 0x0200 || *start + (uint32_t)e->size - 2 > 0xC000)
-                    return "NO CABE: SOLO $0200-$BFFF";
+                    return e_nofit;
                 dst = (uint8_t *)*start;
                 i = 2;
                 first = 0;
@@ -245,6 +268,7 @@ static void header(void)
 
 static uint8_t open_dir(uint32_t clus)
 {
+    in_img = 0;
     cur_dir = clus;
     nent = fat_readdir(clus, ents, MAXENT);
     sort();
@@ -279,7 +303,6 @@ void main(void)
         memcpy(msg, "SIN SD (ERROR xx) TECLA REINTENTA", 34);
         hex2(msg + 14, r);
         status(msg);
-        dbg("sd_init error "); dbg(msg + 14); dbg("\r\n");
         while (!(k = k_getin())) ;
         if (k == K_STOP) run_program(0, 0);
         status("INICIANDO SD...");
@@ -290,16 +313,15 @@ void main(void)
         memcpy(msg, "SD SIN FAT16/32 (xx)", 21);
         hex2(msg + 17, r);
         status(msg);
-        dbg("fat_mount error "); dbg(msg + 17); dbg("\r\n");
         while (k_getin() != K_STOP) ;
         run_program(0, 0);
     }
     dbg("fat ok\r\n");
     err = 0;
     if (efs_pending()) {                /* EasyFlash game saved: to the SD */
-        status("GUARDANDO PARTIDA EN EFSAVES.DAT...");
+        status("GUARDANDO PARTIDA...");
         err = efs_save();
-        if (!err) err = "PARTIDA GUARDADA EN EFSAVES.DAT";
+        if (!err) err = "PARTIDA GUARDADA";
         dbg(err); dbg("\r\n");
     }
     open_dir(0);
@@ -323,7 +345,16 @@ void main(void)
         else if (k == K_RETURN) {
             dirent_t *e = &ents[order[sel]];
             full = 1;
-            if (e->attr & ATTR_DIR) {
+            if (in_img) {                   /* inside a disk image */
+                if (sel == 0) open_dir(cur_dir);
+                else {
+                    status("CARGANDO...");
+                    err = disk_load((dskent_t *)e, &start, &end);
+                    if (err) status(err);
+                    else run_program(end, start == 0x0801);
+                }
+                top = sel = 0;
+            } else if (e->attr & ATTR_DIR) {
                 open_dir(e->clus);      /* ".." of a first-level dir: 0 = root */
                 top = sel = 0;
                 status(nent ? "" : "DIRECTORIO VACIO");
@@ -332,19 +363,32 @@ void main(void)
                 err = load_prg(e, &start, &end);
                 if (err) {
                     status(err);
-                    dbg(err); dbg("\r\n");
                     /* the file may have overwritten the list: reload it */
                     open_dir(cur_dir);
                 } else {
-                    dbg("run\r\n");
                     run_program(end, start == 0x0801);
                 }
             } else if (ext_is(order[sel], "CRT")) {
                 status("CARGANDO CARTUCHO...");
                 status(crt_run(e));             /* returns only on error */
                 open_dir(cur_dir);
+            } else if (ext_is(order[sel], "D64") || ext_is(order[sel], "D81")) {
+                uint8_t i, is81 = ext_is(order[sel], "D81");
+
+                nent = disk_open(e, is81, ents, MAXENT);  /* reads e->clus first */
+                if (nent) {
+                    in_img = 1;
+                    for (i = 0; i < nent; ++i) order[i] = i;
+                    clear_rows(1, 1);
+                    put(1, 0, is81 ? "DISCO .D81" : "DISCO .D64", 5);
+                    status(nent > 1 ? "" : "DISCO SIN PROGRAMAS");
+                } else {
+                    status("ERROR AL LEER EL DISCO");
+                    open_dir(cur_dir);
+                }
+                top = sel = 0;
             } else {
-                status("SOLO .PRG Y .CRT");
+                status("SOLO .PRG .CRT .D64 .D81");
             }
         }
         if (sel < top) top = sel;

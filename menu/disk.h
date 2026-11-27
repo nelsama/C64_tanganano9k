@@ -1,0 +1,22 @@
+/* disk.h : programs inside .D64 / .D81 disk images (disk.c) */
+#ifndef DISK_H
+#define DISK_H
+#include <stdint.h>
+#include "fat.h"
+
+/* a directory entry of the image, in the 20 bytes of a dirent_t */
+typedef struct {
+    char     name[16];      /* PETSCII, padded with $A0 */
+    uint8_t  track, sector; /* first sector of the file */
+    uint16_t blocks;
+} dskent_t;
+
+/* reads the PRG entries of the image file 'img' into ents (as dskent_t),
+ * after a ".." entry; returns the count, 0 on error */
+uint8_t disk_open(dirent_t *img, uint8_t is_d81, dirent_t *ents, uint8_t max);
+
+/* loads the file of entry 'e' into RAM like load_prg (main.c);
+ * 0 = ok (start, end), else an error message */
+const char *disk_load(dskent_t *e, uint16_t *start, uint16_t *end);
+
+#endif

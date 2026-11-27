@@ -2,7 +2,7 @@
 -- the C64Nano/MiSTer sid_top (single SID), so fpga64_sid_iec can use either.
 --   - one clock (clk) and the 1 MHz enable ce_1m (NetSID was multi-clock)
 --   - 6581 only: mode, cfg, fc_offset, ld_* (filter curve load) are ignored
---   - pots: NetSID samples a 1-bit pot input; tied off here (paddles TODO)
+--   - pots: the 8-bit POTX / POTY values of the core (sid_6581 modified)
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -56,8 +56,8 @@ begin
       addr       => std_logic_vector(addr),
       di         => std_logic_vector(data_in),
       do         => dout,
-      pot_x      => '0',
-      pot_y      => '0',
+      pot_x      => pot_x_l,
+      pot_y      => pot_y_l,
       audio_out  => open,
       audio_data => audio,
       env1_out   => open,

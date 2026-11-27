@@ -31,27 +31,7 @@ static uint8_t  sec;            /* sector in the cluster */
 static uint16_t left;           /* bytes left in the current sector */
 static uint32_t fleft;          /* bytes left in the file */
 
-static uint8_t sd_cmd17(uint32_t lba)
-{
-    uint8_t r, i;
-    uint16_t n;
-
-    if (sd_get_type() != 2) lba <<= 9;          /* SDSC: byte address */
-    spi_select(SPI_CS_SD);
-    spi_transfer(0xFF);
-    spi_transfer(0x51);
-    spi_transfer(lba >> 24);
-    spi_transfer(lba >> 16);
-    spi_transfer(lba >> 8);
-    spi_transfer(lba);
-    spi_transfer(0xFF);
-    for (i = 0; i < 10; ++i)
-        if ((r = spi_transfer(0xFF)) != 0xFF) break;
-    if (r) return 1;
-    for (n = 0; n < 5000; ++n)
-        if ((r = spi_transfer(0xFF)) == 0xFE) return 0;
-    return 1;
-}
+#define sd_cmd17 sd_read_begin                /* (lib/sdcard.c) */
 
 static void sd_end(void)
 {

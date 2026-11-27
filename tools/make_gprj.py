@@ -2,8 +2,8 @@
 """Generate the Gowin IDE project (C64_TN9K.gprj + its process config).
 
 Same sources and options as tools/synth.sh PNR=1: every src/**/*.vhd except
-src/sound/netsid (reference only), the Verilog / SystemVerilog of src/c64
-(CIA, SID), src/board/tn9k_c64.cst / .sdc, top tn9k_c64_top, VHDL-2008,
+src/sound/netsid (alternative SID, not built), the Verilog / SystemVerilog of
+src/c64 (CIA, SID), src/board/tn9k_c64.cst / .sdc, top tn9k_c64_top, VHDL-2008,
 SystemVerilog 2017, MSPI pins as GPIO (the SPI flash is on pins 59-62).
 Output base name "c64": impl/pnr/c64.fs.
 
@@ -25,7 +25,7 @@ for d, _, fs in os.walk(os.path.join(ROOT, "src")):
     for f in fs:
         p = os.path.relpath(os.path.join(d, f), ROOT).replace(os.sep, "/")
         if p.startswith("src/sound/netsid/"):
-            continue
+            continue                    # NetSID: alternative SID, not built
         if f.endswith(".vhd"):
             vhdl.append(p)
         elif f.endswith((".v", ".sv")) and p.startswith("src/c64/"):

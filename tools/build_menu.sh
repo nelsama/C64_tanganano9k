@@ -11,7 +11,7 @@ export CC65_HOME
 OUT="$ROOT/build/menu"; mkdir -p "$OUT"
 cd "$ROOT/menu"
 CF="-t none -Os -r -I . -I lib"
-for c in main fat crt efsave lib/sdcard; do
+for c in main fat crt efsave disk lib/sdcard; do
   cc65 $CF -o "$OUT/$(basename $c).s" $c.c
   ca65 -o "$OUT/$(basename $c).o" "$OUT/$(basename $c).s"
 done
@@ -19,7 +19,7 @@ for s in crt0 kernal lib/spi lib/sdcard_asm; do
   ca65 -o "$OUT/$(basename $s).o" $s.s
 done
 ld65 -C cart.cfg -m "$OUT/menu.map" -o "$OUT/menu.bin" \
-  "$OUT"/crt0.o "$OUT"/main.o "$OUT"/fat.o "$OUT"/crt.o "$OUT"/efsave.o "$OUT"/sdcard.o "$OUT"/sdcard_asm.o \
+  "$OUT"/crt0.o "$OUT"/main.o "$OUT"/fat.o "$OUT"/crt.o "$OUT"/efsave.o "$OUT"/disk.o "$OUT"/sdcard.o "$OUT"/sdcard_asm.o \
   "$OUT"/spi.o "$OUT"/kernal.o "$CC65_HOME/lib/none.lib"
 grep -A12 "^Segment list" "$OUT/menu.map" | tail -10
 python -I - "$OUT/menu.bin" "$ROOT/src/c64/c64_menu_pkg.vhd" <<'PY'
