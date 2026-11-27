@@ -46,6 +46,7 @@ static const char fname[11] = { 'E','F','S','A','V','E','S',' ','D','A','T' };
 static const char magic_s[4] = { 'E','F','S','1' };
 static const char magic_m[4] = { 'E','F','M','1' };
 
+static const char e_write[] = "ERROR AL ESCRIBIR LA SD";
 static uint8_t hdr[48];         /* slot header / meta: magic, name, size, n, ids */
 static dirent_t f;
 
@@ -60,6 +61,19 @@ static void daddr(uint32_t a)
 static uint32_t piece(uint8_t id, uint8_t j)
 {
     return ((uint32_t)(((id & 7) << 3) | j) << 14) | ((id & 8) ? 0x2000 : 0);
+}
+
+/* file offset of 8K piece j of saved sector i in slot */
+static uint32_t soff(uint8_t slot, uint8_t i, uint8_t j)
+{
+    return SLOT_OFF(slot) + 512 + ((uint32_t)i << 16) + ((uint16_t)j << 13);
+}
+
+/* fat_buf to the sector at file offset 'off'; 0 = ok */
+static uint8_t wr_at(uint32_t off)
+{
+    uint32_t lba = fat_file_lba(f.clus, off);
+    return !lba || sd_write_sector(lba, fat_buf);
 }
 
 /* reads the header of slot 'n' into hdr */
@@ -108,7 +122,7 @@ void efs_restore(const char *name32, uint32_t crt_size)
     for (i = 0; i < hdr[40] && i < NSEC; ++i)
         for (j = 0; j < 8; ++j) {
             daddr(piece(hdr[41 + i], j));
-            off = SLOT_OFF(slot) + 512 + ((uint32_t)i << 16) + ((uint16_t)j << 13);
+            off = soff(slot, i, j);
             for (k = 0; k < 16; ++k)
                 if (sd_sector_to_d1(fat_file_lba(f.clus, off + ((uint16_t)k << 9)))) return;
         }
@@ -123,7 +137,7 @@ const char *efs_save(void)
 {
     uint16_t dirty = DIRTY_L | ((uint16_t)DIRTY_H << 8), b;
     uint8_t slot, id, i, j, k, n;
-    uint32_t off, lba;
+    uint32_t off;
 
     /* which game: the meta block in die 1 */
     daddr(META);
@@ -136,10 +150,8 @@ const char *efs_save(void)
         memcpy(keep, hdr, 40);
         if (fat_create_root(fname, FILE_BYTES, &f)) return "NO SE PUDO CREAR EFSAVES.DAT";
         memset(fat_buf, 0, 512);
-        for (n = 0; n < NSLOTS; ++n) {
-            lba = fat_file_lba(f.clus, SLOT_OFF(n));
-            if (!lba || sd_write_sector(lba, fat_buf)) return "ERROR AL ESCRIBIR LA SD";
-        }
+        for (n = 0; n < NSLOTS; ++n)
+            if (wr_at(SLOT_OFF(n))) return e_write;
         memcpy(hdr, keep, 40);
     }
     if (find_slot(&slot, 1)) return "EFSAVES.DAT LLENO";
@@ -154,19 +166,17 @@ const char *efs_save(void)
         }
         for (j = 0; j < 8; ++j) {
             daddr(piece(id, j));
-            off = SLOT_OFF(slot) + 512 + ((uint32_t)i << 16) + ((uint16_t)j << 13);
+            off = soff(slot, i, j);
             for (k = 0; k < 16; ++k) {
                 uint16_t x;
                 for (x = 0; x < 512; ++x) fat_buf[x] = DDATA;
-                lba = fat_file_lba(f.clus, off + ((uint16_t)k << 9));
-                if (!lba || sd_write_sector(lba, fat_buf)) return "ERROR AL ESCRIBIR LA SD";
+                if (wr_at(off + ((uint16_t)k << 9))) return e_write;
             }
         }
     }
     memset(fat_buf, 0, 512);
     memcpy(fat_buf, hdr, sizeof(hdr));
-    lba = fat_file_lba(f.clus, SLOT_OFF(slot));
-    if (!lba || sd_write_sector(lba, fat_buf)) return "ERROR AL ESCRIBIR LA SD";
+    if (wr_at(SLOT_OFF(slot))) return e_write;
     DIRTY_L = 0;                                /* saved */
     return 0;
 }

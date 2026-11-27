@@ -41,13 +41,15 @@
 #define K_STOP      3
 
 extern unsigned char k_getin(void);
-extern void run_program(unsigned end, unsigned char autorun);
+extern void run_program(unsigned end, unsigned char flags);
 extern void run_basic(void);
 
 /* messages shared with disk.c */
 const char e_nofit[] = "NO CABE: SOLO $0200-$FFFF";
 const char e_read[]  = "ERROR DE LECTURA";
 const char e_empty[] = "ARCHIVO VACIO";
+static const char m_empty[] = "DIRECTORIO VACIO";
+static const char m_init[]  = "INICIANDO SD...";
 
 static dirent_t ents[MAXENT];
 static uint8_t  order[MAXENT];
@@ -155,49 +157,49 @@ static void sort(void)
     }
 }
 
-static void draw_entry(uint8_t row, uint8_t i, uint8_t sel)
-{
-    char line[41];
-    uint8_t k;
-    uint16_t o = (uint16_t)(row + LIST_ROW) * 40;
-    dirent_t *e = &ents[i];
-
-    memset(line, ' ', 40);
-    line[40] = 0;
-    if (in_img) {                   /* program of a disk image */
-        dskent_t *d = (dskent_t *)e;
-        if (i == 0) memcpy(line + 2, "..", 2);
-        else {
-            uint16_t b = d->blocks;
-            for (k = 0; k < 16; ++k)
-                line[2 + k] = d->name[k] == (char)0xA0 ? ' ' : d->name[k];
-            for (k = 24; k >= 20; --k) { line[k] = '0' + b % 10; b /= 10; if (!b) break; }
-        }
-        put(row + LIST_ROW, 0, line, i ? 1 : 3);
-        if (sel)
-            for (k = 0; k < 40; ++k) SCREEN[o + k] |= 0x80;
-        return;
-    }
-    memcpy(line + 2, e->name, 8);
-    if (e->name[8] != ' ') { line[10] = '.'; memcpy(line + 11, e->name + 8, 3); }
-    if (is_dir(i)) memcpy(line + 16, "<DIR>", 5);
-    else {                          /* size in KB (shifts only: fast) */
-        uint16_t b = (uint16_t)((e->size + 1023) >> 10);
-        line[22] = 'K';
-        for (k = 21; k >= 16; --k) { line[k] = '0' + b % 10; b /= 10; if (!b) break; }
-    }
-    put(row + LIST_ROW, 0, line, is_dir(i) ? 3 : (ext_is(i, "PRG") ? 1 : (ext_is(i, "CRT") ? 7 :
-        (ext_is(i, "D64") || ext_is(i, "D81") ? 5 : 15))));
-    if (sel)
-        for (k = 0; k < 40; ++k) SCREEN[o + k] |= 0x80;
-}
-
 /* toggles the reverse video of list row 'row' (selection bar) */
 static void invert(uint8_t row)
 {
     uint8_t k;
     uint8_t *p = SCREEN + (uint16_t)(row + LIST_ROW) * 40;
     for (k = 0; k < 40; ++k) p[k] ^= 0x80;
+}
+
+static void draw_entry(uint8_t row, uint8_t i, uint8_t sel)
+{
+    char line[41];
+    uint8_t k = 0, c = 3;           /* k: last digit of the number, 0 = none */
+    uint16_t b;
+    dirent_t *e = &ents[i];
+    dskent_t *d = (dskent_t *)e;
+
+    memset(line, ' ', 40);
+    line[40] = 0;
+    if (in_img) {                   /* program of a disk image */
+        if (i == 0) memcpy(line + 2, "..", 2);
+        else {
+            c = 1;
+            b = d->blocks;
+            for (k = 0; k < 16; ++k)
+                line[2 + k] = d->name[k] == (char)0xA0 ? ' ' : d->name[k];
+            k = 24;
+        }
+    } else {
+        memcpy(line + 2, e->name, 8);
+        if (e->name[8] != ' ') { line[10] = '.'; memcpy(line + 11, e->name + 8, 3); }
+        if (is_dir(i)) memcpy(line + 16, "<DIR>", 5);
+        else {                      /* size in KB (shifts only: fast) */
+            c = ext_is(i, "PRG") ? 1 : ext_is(i, "CRT") ? 7 :
+                ext_is(i, "D64") || ext_is(i, "D81") ? 5 : 15;
+            b = (uint16_t)((e->size + 1023) >> 10);
+            line[22] = 'K';
+            k = 21;
+        }
+    }
+    if (k)
+        do { line[k--] = '0' + b % 10; b /= 10; } while (b);
+    put(row + LIST_ROW, 0, line, c);
+    if (sel) invert(row);
 }
 
 static void draw_list(uint8_t top, uint8_t sel)
@@ -239,6 +241,45 @@ static const char *load_prg(dirent_t *e, uint16_t *start, uint16_t *end)
     return 0;
 }
 
+/* ---------------------------------------------------------------- LOAD */
+/* KERNAL LOAD from device 8 in disk mode (crt0.s svc): the menu RAM is as
+ * at the launch from the image, ents[] = its programs. Name: svc_name,
+ * length $B7, "0:" prefix, ",S" / ",P" suffix ignored, '?' any char, '*'
+ * anything after. Secondary
+ * address $B9 = 0: to $C3/$C4. Returns 0 ($AE/$AF = end) or 4 (not found) */
+uint8_t svc_name[16];
+
+uint8_t svc_load(void)
+{
+    uint8_t i, j, n = *(uint8_t *)0xB7;
+    const uint8_t *p = svc_name;
+    const char *nm;
+    uint16_t start, end;
+
+    if (n > 16) n = 16;
+    if (n >= 2 && p[1] == ':') { p += 2; n -= 2; }
+    for (j = 0; j < n; ++j)                     /* ",S" / ",P": file type */
+        if (p[j] == ',') n = j;
+    for (i = 1; i < nent; ++i) {
+        nm = ((dskent_t *)&ents[i])->name;
+        for (j = 0; ; ++j) {
+            if (j == n) {
+                if (j == 16 || nm[j] == (char)0xA0) goto found;
+                break;
+            }
+            if (p[j] == '*') goto found;
+            if (p[j] != '?' && p[j] != (uint8_t)nm[j]) break;
+        }
+    }
+    return 4;
+found:
+    if (*(uint8_t *)0x93) return 0;             /* VERIFY: fine */
+    start = *(uint8_t *)0xB9 ? 0 : *(uint16_t *)0xC3;
+    if (disk_load((dskent_t *)&ents[i], &start, &end)) return 4;
+    *(uint16_t *)0xAE = end;
+    return 0;
+}
+
 /* ---------------------------------------------------------------- main */
 static void show_port(void)
 {
@@ -275,7 +316,7 @@ void main(void)
     uint16_t start, end;
 
     header();
-    status("INICIANDO SD...");
+    status(m_init);
     /* A card left inside a transfer (a reset during a read, or the pins
      * floating during a JTAG reload: none of them power-cycles it) may miss
      * CMD0: flush it with clocks while selected, then retry the init. */
@@ -294,7 +335,7 @@ void main(void)
         status(msg);
         while (!(k = k_getin())) ;
         if (k == K_STOP) run_basic();
-        status("INICIANDO SD...");
+        status(m_init);
     }
     SPI_CTRL = 1;                       /* SCK 3.9 MHz after the init */
     r = fat_mount();
@@ -312,7 +353,7 @@ void main(void)
         if (!err) err = "PARTIDA GUARDADA";
     }
     open_dir(0);
-    status(err ? err : (nent ? "" : "DIRECTORIO VACIO"));
+    status(err ? err : (nent ? "" : m_empty));
     draw_list(top, sel);
 
     joy_last = joy_read();              /* ignore a fire held at start */
@@ -332,29 +373,20 @@ void main(void)
         else if (k == K_RETURN) {
             dirent_t *e = &ents[order[sel]];
             full = 1;
-            if (in_img) {                   /* inside a disk image */
-                if (sel == 0) open_dir(cur_dir);
-                else {
-                    status("CARGANDO...");
-                    err = disk_load((dskent_t *)e, &start, &end);
-                    if (err) status(err);
-                    else run_program(end, start == 0x0801);
-                }
-                top = sel = 0;
+            if (in_img && sel == 0) {       /* ".." of a disk image */
+                open_dir(cur_dir);
+                top = 0;
+            } else if (in_img || ext_is(order[sel], "PRG")) {
+                status("CARGANDO...");
+                start = 0;
+                err = in_img ? disk_load((dskent_t *)e, &start, &end)
+                             : load_prg(e, &start, &end);
+                if (!err) run_program(end, (start == 0x0801) | (in_img << 1));
+                status(err);    /* (the list is intact: $C000+ is staged) */
             } else if (e->attr & ATTR_DIR) {
                 open_dir(e->clus);      /* ".." of a first-level dir: 0 = root */
                 top = sel = 0;
-                status(nent ? "" : "DIRECTORIO VACIO");
-            } else if (ext_is(order[sel], "PRG")) {
-                status("CARGANDO...");
-                err = load_prg(e, &start, &end);
-                if (err) {
-                    status(err);
-                    /* the file may have overwritten the list: reload it */
-                    open_dir(cur_dir);
-                } else {
-                    run_program(end, start == 0x0801);
-                }
+                status(nent ? "" : m_empty);
             } else if (ext_is(order[sel], "CRT")) {
                 status("CARGANDO CARTUCHO...");
                 status(crt_run(e));             /* returns only on error */

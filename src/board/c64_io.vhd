@@ -39,6 +39,8 @@
 --                        (0 = line low)
 --   $DE1A  LAUNCH   (W)  start the cartridge: c64_cart takes over, the menu
 --                        cartridge goes away and the C64 is reset
+--   $DE1B  DSKMODE  (W)  bit 0: disk mode, the KERNAL LOAD stub shows at
+--                        $DF00 (c64_sys, menu crt0.s); cleared by reset
 --   Other addresses of $DE00-$DEFF read $FF.
 --
 -- Bus timing (FPGA64 core, clk32): register writes and reads happen on the
@@ -65,6 +67,7 @@ entity c64_io is
     -- menu cartridge
     cart_en    : out std_logic;
     joy_swap   : out std_logic;
+    disk_mode  : out std_logic;
     -- cartridge start (to c64_cart and the reset logic)
     launch     : out std_logic;
     crt_type   : out std_logic_vector(7 downto 0);
@@ -124,8 +127,10 @@ architecture rtl of c64_io is
   signal rd1, dclr    : std_logic := '0';
   signal rbq         : std_logic_vector(7 downto 0) := (others => '1');
   signal jswap       : std_logic := '0';
+  signal dsk         : std_logic := '0';
 begin
   joy_swap  <= jswap;
+  disk_mode <= dsk;
   dout      <= dout_r;
   cart_en   <= cart;
   sd_sck    <= sck;
@@ -170,6 +175,7 @@ begin
             when 8  => cart <= din(0);
             when 9  => ddata <= std_logic_vector(din); dstart <= '1';
             when 11 => jswap <= din(0);
+            when 27 => dsk   <= din(0);
             when 12 => dclr <= '1';
             when 16 => daddr(7 downto 0)   <= din;
                        waddr <= std_logic_vector(daddr(21 downto 8)) & std_logic_vector(din); rd1 <= '1';
@@ -254,7 +260,7 @@ begin
 
       if hard_reset = '1' then
         busy <= '0'; sck <= '0'; rrdy <= '0'; fast <= '0'; burst <= '0';
-        ssm <= (others => '0'); csen <= '0'; cart <= '1';
+        ssm <= (others => '0'); csen <= '0'; cart <= '1'; dsk <= '0';
       end if;
       if por = '1' then
         jswap <= '0';

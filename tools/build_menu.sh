@@ -22,9 +22,11 @@ ld65 -C cart.cfg -m "$OUT/menu.map" -o "$OUT/menu.bin" \
   "$OUT"/crt0.o "$OUT"/main.o "$OUT"/fat.o "$OUT"/crt.o "$OUT"/efsave.o "$OUT"/disk.o "$OUT"/sdcard.o "$OUT"/sdcard_asm.o \
   "$OUT"/spi.o "$OUT"/kernal.o "$CC65_HOME/lib/none.lib"
 grep -A12 "^Segment list" "$OUT/menu.map" | tail -10
-python -I - "$OUT/menu.bin" "$ROOT/src/c64/c64_menu_pkg.vhd" <<'PY'
+python -I - "$OUT/menu.bin" "$ROOT/src/c64/c64_menu_pkg.vhd" "$OUT/stub.bin" <<'PY'
 import sys
 d = open(sys.argv[1], 'rb').read()
+stub = open(sys.argv[3], 'rb').read()
+assert len(stub) == 32, len(stub)
 assert len(d) == 16384, len(d)
 used = len(d.rstrip(b'\xff'))
 rows = []
@@ -39,7 +41,13 @@ text = "\n".join([
     "",
     "package c64_menu_pkg is",
     "  constant MENU_ROM : rom_t(0 to 16383) := (",
-] + rows + ["  );", "end package;", ""])
+] + rows + ["  );",
+    "  -- KERNAL LOAD stub, shown at $DF00 in disk mode (segment STUB)",
+    "  type stub_t is array (0 to 31) of std_logic_vector(7 downto 0);",
+    "  constant STUB_ROM : stub_t := (",
+    "    " + ", ".join('x"%02X"' % b for b in stub[:16]) + ",",
+    "    " + ", ".join('x"%02X"' % b for b in stub[16:]),
+    "  );", "end package;", ""])
 open(sys.argv[2], 'w', newline='\n').write(text)
 print("menu.bin: %d of 16384 bytes used" % used)
 PY

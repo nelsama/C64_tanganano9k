@@ -25,6 +25,7 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+use work.c64_menu_pkg.all;
 
 entity c64_sys is
   generic (
@@ -157,6 +158,8 @@ architecture rtl of c64_sys is
   signal core_din  : unsigned(7 downto 0);
   signal c_exrom, c_game : std_logic;
   signal c_iodata  : unsigned(7 downto 0);
+  signal dsk_mode, stub_sel : std_logic := '0';
+  signal stub_q    : unsigned(7 downto 0) := (others => '0');
   signal joy_swap  : std_logic;
   signal joy_p1, joy_p2 : std_logic_vector(6 downto 0);
   signal iec_atn_o, iec_clk_o, iec_data_o : std_logic;
@@ -359,14 +362,27 @@ begin
 
   c_exrom  <= crt_exrom when crt_act = '1' else not cart_en;
   c_game   <= crt_game  when crt_act = '1' else not cart_en;
-  c_iodata <= cart_dout when crt_act = '1' else io_dout;
+  c_iodata <= cart_dout when crt_act = '1' else
+              stub_q    when stub_sel = '1' else io_dout;
+
+  -- disk mode: the KERNAL LOAD stub (32 bytes, menu crt0.s) at $DF00, read
+  -- on the CPU access pulse like the c64_io registers
+  process(clk32)
+  begin
+    if rising_edge(clk32) then
+      if phi2_n = '1' then
+        stub_sel <= iof and dsk_mode;
+        stub_q   <= unsigned(STUB_ROM(to_integer(ram_addr(4 downto 0))));
+      end if;
+    end if;
+  end process;
 
   u_io : entity work.c64_io
     port map (
       clk => clk32, hard_reset => c64_reset, por => ld_rst, crt_active => crt_act,
       ioe => ioe, phi2_n => phi2_n, we => ram_we, addr => ram_addr(7 downto 0),
       din => ram_dout, dout => io_dout,
-      cart_en => cart_en, joy_swap => joy_swap,
+      cart_en => cart_en, joy_swap => joy_swap, disk_mode => dsk_mode,
       launch => launch, crt_type => crt_type, exrom0 => exrom0, game0 => game0,
       d1_wr => io_wr, d1_addr => io_addr, d1_data => io_data,
       d1_rd => d1_rd, d1_q => d1_q, d1_qv => d1_qv,

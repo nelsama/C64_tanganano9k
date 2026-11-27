@@ -4,7 +4,7 @@
  * sectors per track (tracks 1-17/18-24/25-30/31-40), directory from
  * track 18 sector 1; D81 has 40 sectors on each of 80 tracks, directory
  * from track 40 sector 3. Directory sectors hold 8 entries of 32 bytes:
- * type ($82 = closed PRG), first track / sector, name (16, $A0 padded),
+ * type ($01 SEQ, $02 PRG, $03 USR, + $80 closed), first track / sector, name (16, $A0 padded),
  * size in blocks. File sectors: next track / sector (track 0: the byte
  * [1] is the last used one), then 254 data bytes; the first two data bytes
  * of a PRG are its load address. */
@@ -22,15 +22,13 @@ static uint8_t  d81;
 /* reads sector t/s of the image; returns its 256 bytes (in fat_buf) */
 static uint8_t *read_ts(uint8_t t, uint8_t s)
 {
-    uint16_t n;                                 /* sectors before track t */
+    uint16_t n = s;                             /* sector index in the image */
     uint32_t off, lba;
+    uint8_t i;
 
-    if (d81) n = (uint16_t)(t - 1) * 40;
-    else if (t <= 17) n = (uint16_t)(t - 1) * 21;
-    else if (t <= 24) n = 357 + (uint16_t)(t - 18) * 19;
-    else if (t <= 30) n = 490 + (uint16_t)(t - 25) * 18;
-    else n = 598 + (uint16_t)(t - 31) * 17;
-    off = (uint32_t)(n + s) << 8;
+    for (i = 1; i < t; ++i)                     /* + sectors of tracks 1..t-1 */
+        n += d81 ? 40 : i < 18 ? 21 : i < 25 ? 19 : i < 31 ? 18 : 17;
+    off = (uint32_t)n << 8;
     lba = fat_file_lba(img_clus, off & ~511UL);
     if (!lba || sd_read_sector(lba, fat_buf)) return 0;
     return fat_buf + ((uint16_t)off & 256);
@@ -53,7 +51,9 @@ uint8_t disk_open(dirent_t *img, uint8_t is_d81, dirent_t *ents, uint8_t max)
         t = b[0]; s = b[1];
         for (i = 0; i < 8 && n < max; ++i) {
             e = b + i * 32;
-            if (e[2] != 0x82) continue;         /* closed PRG files only */
+            /* closed SEQ / PRG / USR files: a 1541 LOADs any of them (games
+             * keep scores in SEQ files) */
+            if ((uint8_t)(e[2] - 0x81) > 2) continue;
             d = (dskent_t *)&ents[n++];
             memcpy(d->name, e + 5, 16);
             d->track = e[3];
@@ -78,7 +78,7 @@ const char *disk_load(dskent_t *e, uint16_t *start, uint16_t *end)
         last = t ? 255 : s;                     /* last used byte */
         i = 2;
         if (first) {
-            *start = b[2] | (b[3] << 8);
+            if (!*start) *start = b[2] | (b[3] << 8);  /* else: forced */
             if (*start < 0x0200) return e_nofit;
             ld_begin(*start);
             i = 4;

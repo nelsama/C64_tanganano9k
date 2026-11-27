@@ -15,8 +15,9 @@ static uint16_t root_secs;
 static uint8_t  is32, nfats, clshift;      /* log2(cluster bytes) */
 static uint32_t fsinfo_lba;                 /* FAT32 FSInfo sector, 0 = none */
 
-static uint16_t le16(const uint8_t *p) { return p[0] | ((uint16_t)p[1] << 8); }
-static uint32_t le32(const uint8_t *p) { return le16(p) | ((uint32_t)le16(p + 2) << 16); }
+/* the 6502 is little-endian, as FAT: plain (unaligned) loads */
+#define le16(p) (*(const uint16_t *)(p))
+#define le32(p) (*(const uint32_t *)(p))
 
 static uint32_t fat_lba_of(uint32_t clus, uint16_t *off);
 
@@ -184,12 +185,8 @@ static uint8_t fat_set(uint32_t clus, uint32_t val)
 {
     uint8_t *e = fat_entry(clus);
     if (!e) return 1;
-    e[0] = (uint8_t)val;
-    e[1] = (uint8_t)(val >> 8);
-    if (is32) {
-        e[2] = (uint8_t)(val >> 16);
-        e[3] = (e[3] & 0xF0) | ((uint8_t)(val >> 24) & 0x0F);
-    }
+    if (is32) val |= (uint32_t)(e[3] & 0xF0) << 24;
+    memcpy(e, &val, is32 ? 4 : 2);
     cache_dirty = 1;
     return 0;
 }
@@ -248,10 +245,7 @@ uint8_t fat_create_root(const char *name, uint32_t size, dirent_t *e)
     if (fsinfo_lba && !sd_read_sector(fsinfo_lba, fat_buf)
         && fat_buf[0] == 'R' && fat_buf[1] == 'R') {
         memset(fat_buf + 0x1E8, 0xFF, 4);       /* free count: unknown */
-        fat_buf[0x1EC] = (uint8_t)c;            /* next free */
-        fat_buf[0x1ED] = (uint8_t)(c >> 8);
-        fat_buf[0x1EE] = (uint8_t)(c >> 16);
-        fat_buf[0x1EF] = (uint8_t)(c >> 24);
+        memcpy(fat_buf + 0x1EC, &c, 4);         /* next free */
         sd_write_sector(fsinfo_lba, fat_buf);
     }
     if (sd_read_sector(free_lba, fat_buf)) return 1;
@@ -259,10 +253,9 @@ uint8_t fat_create_root(const char *name, uint32_t size, dirent_t *e)
     memset(d, 0, 32);
     memcpy(d, name, 11);
     d[11] = 0x20;                               /* archive */
-    d[20] = (uint8_t)(first >> 16); d[21] = (uint8_t)(first >> 24);
-    d[26] = (uint8_t)first;         d[27] = (uint8_t)(first >> 8);
-    d[28] = (uint8_t)size;          d[29] = (uint8_t)(size >> 8);
-    d[30] = (uint8_t)(size >> 16);  d[31] = (uint8_t)(size >> 24);
+    memcpy(d + 26, &first, 2);
+    memcpy(d + 20, (uint8_t *)&first + 2, 2);
+    memcpy(d + 28, &size, 4);
     if (sd_write_sector(free_lba, fat_buf)) return 1;
     e->clus = first;
     e->size = size;

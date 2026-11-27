@@ -13,12 +13,21 @@
 ;
 ; ld_begin / ld_put: the loaders' byte sink. Bytes below $C000 go straight to
 ; RAM; bytes at $C000-$FFFF (menu RAM, I/O, KERNAL) are staged in PSRAM die 1
-; at STAGE + (address - $C000) and the trampoline copies them into place,
-; with the I/O banked out, before it hides the cartridge.
+; at STAGE + (address - $C000); hi_copy puts them in place (at the launch
+; and after a LOAD service) from a loop in zero page, with the I/O out.
+;
+; KERNAL LOAD service ("disk mode", after a program started from a .D64 /
+; .D81): LOAD from device 8 reads the file from that same image. The
+; vector ILOAD ($0330) points to a 26-byte stub that the FPGA shows at $DF00
+; (IO2) in disk mode (segment STUB, built into c64_sys). For device 8 the
+; stub turns the menu ROM on and enters svc: the game's zero page $02-$23
+; and RAM $C000-$CFFF go to PSRAM die 1, the menu RAM saved at the launch
+; comes back (FAT state, image directory), svc_load (main.c) loads the file
+; with the usual loader, and everything is put back. Other devices: KERNAL.
 ;
         .export     __STARTUP__ : absolute = 1
         .export     _run_program, _run_basic, _ld_begin, _ld_put, _ld_dst
-        .import     _main, popax, pushax
+        .import     _main, popax, pushax, _svc_load, _svc_name
         .import     __RAM_START__, __RAM_SIZE__, __STACKSIZE__
         .import     zerobss, copydata
         .importzp   c_sp, ptr1, ptr2, tmp1
@@ -29,8 +38,13 @@ DADDR_L     = $DE10
 DADDR_M     = $DE11
 DADDR_H     = $DE12
 DDATA       = $DE13
+DSKMODE     = $DE1B             ; bit 0: disk mode (stub at $DF00)
 STAGE_H     = $3E               ; staging: die 1 $3E0000-$3E3FFF
-TPTR        = $FB               ; trampoline copy pointer (free zero page)
+MSNAP_M     = $40               ;   $3E4000 menu RAM $C000-$CFFF at launch
+GSAVE_M     = $50               ;   $3E5000 game RAM $C000-$CFFF in svc
+GZP_M       = $60               ;   $3E6000 game zero page $02-$23, name
+ILOAD       = $0330
+KLOAD       = $F4A5             ; KERNAL LOAD after the vector
 
 ; KERNAL / BASIC entry points (stock ROMs)
 IOINIT      = $FDA3
@@ -51,6 +65,8 @@ cold:   sei
         txs
         cld
         stx         $D016
+        inx
+        stx         DSKMODE         ; disk mode off
         jsr         IOINIT
         jsr         RAMTAS
         jsr         RESTOR
@@ -72,6 +88,7 @@ warm:   jmp         NMIEXIT         ; RESTORE in the menu: ignored
         .segment    "BSS"
 _ld_dst: .res       2               ; next load address
 ld_hi:  .res        1               ; $80: bytes staged for $C000+
+ld_hs:  .res        2               ; first staged address
 ld_cnt: .res        2
 
         .segment    "CODE"
@@ -110,7 +127,12 @@ _ld_put:
 @hi:    bit         tmp1
         bmi         @w
         pha
-        lda         ptr2            ; DADDR = STAGE + (address - $C000)
+        bit         ld_hi
+        bmi         :+
+        lda         ptr2
+        sta         ld_hs
+        stx         ld_hs+1
+:       lda         ptr2            ; DADDR = STAGE + (address - $C000)
         sta         DADDR_L
         txa
         sbc         #$C0            ; (carry set)
@@ -150,66 +172,263 @@ _run_basic:
         jsr         pushax          ; end = 0
         lda         #$00            ; autorun = 0
 
-; void run_program(unsigned end, unsigned char autorun)
-; end: first address after the loaded data ($2D/$2E), autorun: type RUN
-; end high = 0: nothing loaded (plain BASIC)
+; void run_program(unsigned end, unsigned char flags)
+; end: first address after the loaded data ($2D/$2E); flags bit 0: type
+; RUN, bit 1: disk mode (KERNAL LOAD from the image). end high = 0: nothing
+; loaded (plain BASIC)
 _run_program:
-        pha
-        ldy         #$01
-        lda         (c_sp),y
-        tax                         ; end high
-        dey
-        lda         (c_sp),y          ; end low
-        pha
+        tax
+        and         #$01
+        pha                         ; autorun
         txa
-        pha
-        ; copy the trampoline
-        ldx         #tramp_end - tramp
+        and         #$02
+        beq         @nod
+        lda         #$01
+        sta         DSKMODE
+        lda         #<stub
+        sta         ILOAD
+        lda         #>stub
+        sta         ILOAD+1
+        ldy         #MSNAP_M        ; menu RAM -> die 1 (for svc)
+        jsr         page_out
+@nod:   ldy         #$01
+        lda         (c_sp),y
+        sta         $23             ; end high
+        dey
+        lda         (c_sp),y
+        sta         $22             ; end low
+        sei
+        bit         ld_hi
+        bpl         :+
+        lda         ld_hs           ; bytes for $C000+ (the C stack goes)
+        sta         $20
+        lda         ld_hs+1
+        sta         $21
+        jsr         hi_copy
+:       ldx         #tramp_end - tramp  ; copy the trampoline
 @cp:    lda         tramp-1,x
         sta         TRAMP-1,x
         dex
         bne         @cp
-        lda         ld_hi
-        sta         tr_hi - tramp + TRAMP
-        pla
+        lda         $23
         sta         tr_endh - tramp + TRAMP
-        pla
+        lda         $22
         sta         tr_endl - tramp + TRAMP
         pla
         sta         tr_run - tramp + TRAMP
         jmp         TRAMP
 
 ; ---------------------------------------------------------------------------
-; trampoline (position independent, runs at TRAMP with the cartridge gone)
-tramp:  sei
-        lda         #$00            ; patched: $80 = bytes staged for $C000+
-tr_hi = * - 1
-        beq         tr_nohi
-        ; staged bytes -> $C000..end-1 (end $0000 = up to $FFFF), read from
-        ; DDATA with the I/O in, written with all RAM ($01 = $34)
-        ldy         #$00
-        sty         TPTR
-        sty         DADDR_L
+; die 1 helpers: DADDR = $3E:Y:X; RAM $C000-$CFFF to / from die 1 $3E:Y:00
+daddr:  stx         DADDR_L
         sty         DADDR_M
         lda         #STAGE_H
         sta         DADDR_H
+        rts
+
+page_out:
+        jsr         page_set
+@l:     lda         (ptr1),y
+        sta         DDATA
+        iny
+        bne         @l
+        inc         ptr1+1
+        lda         ptr1+1
+        cmp         #$D0
+        bne         @l
+        rts
+
+page_in:
+        jsr         page_set
+@l:     lda         DDATA
+        sta         (ptr1),y
+        iny
+        bne         @l
+        inc         ptr1+1
+        lda         ptr1+1
+        cmp         #$D0
+        bne         @l
+        rts
+
+page_set:
+        ldx         #$00
+        jsr         daddr
+        ldy         #$00
+        sty         ptr1
         lda         #$C0
-        sta         TPTR+1
-tr_cp:  lda         DDATA
-        ldx         #$34
-        stx         $01
-        sta         (TPTR),y
-        ldx         #$37
-        stx         $01
+        sta         ptr1+1
+        rts
+
+; ---------------------------------------------------------------------------
+; KERNAL LOAD service, entered from svc_entry with the menu ROM on, $01 =
+; $37, IRQs off. Out: A = 0 (ok, $AE/$AF = end) or 4 (FILE NOT FOUND)
+svc:    ldx         #$00            ; game zero page + file name -> die 1
+        ldy         #GZP_M
+        jsr         daddr
+        ldx         #$02
+@z:     lda         $00,x
+        sta         DDATA
+        inx
+        cpx         #$24
+        bne         @z
+        ldy         #$00
+@n:     lda         ($BB),y
+        sta         DDATA
+        iny
+        cpy         #16
+        bne         @n
+        ldy         #GSAVE_M        ; game RAM $C000-$CFFF -> die 1
+        jsr         page_out
+        ldy         #MSNAP_M        ; menu RAM back
+        jsr         page_in
+        ldx         #$22            ; the file name -> svc_name
+        ldy         #GZP_M
+        jsr         daddr
+        ldx         #$00
+@r:     lda         DDATA
+        sta         _svc_name,x
+        inx
+        cpx         #16
+        bne         @r
+        lda         #<(__RAM_START__ + __RAM_SIZE__ + __STACKSIZE__)
+        sta         c_sp
+        lda         #>(__RAM_START__ + __RAM_SIZE__ + __STACKSIZE__)
+        sta         c_sp+1
+        jsr         _svc_load
+        pha                         ; result
+        beq         :+
+        lda         #$00            ; error: nothing to place
+        sta         ld_hi
+:       lda         ld_hs
+        pha
+        lda         ld_hs+1
+        pha
+        lda         ld_hi
+        pha
+        ldy         #GSAVE_M        ; game RAM $C000-$CFFF back
+        jsr         page_in
+        pla
+        bpl         @nohi
+        pla                         ; staged bytes: first address
+        sta         $21
+        pla
+        sta         $20
+        lda         $AE             ; end
+        sta         $22
+        lda         $AF
+        sta         $23
+        jsr         hi_copy
+        jmp         @zp
+@nohi:  pla
+        pla
+@zp:    ldx         #$00            ; game zero page back
+        ldy         #GZP_M
+        jsr         daddr
+        ldx         #$02
+@zr:    lda         DDATA
+        sta         $00,x
+        inx
+        cpx         #$24
+        bne         @zr
+        pla                         ; result
+        bne         :+
+        lda         #$40            ; ST: end of file
+        sta         $90
+        lda         #$00
+:       jmp         svc_tail
+
+; staged bytes to their place: $20/$21 = first address (>= $C000), $22/$23
+; = end ($0000: up to $FFFF). Uses the zero page $02-$21, IRQs off.
+hi_copy:
+        ldx         #zr_end - zr - 1
+@c:     lda         zr,x
+        sta         $02,x
+        dex
+        bpl         @c
+        lda         $21             ; DADDR = STAGE + (first - $C000)
+        sec
+        sbc         #$C0
+        tay
+        ldx         $20
+        jsr         daddr
+        ldy         $20             ; pointer $20/$21 = page, Y = low byte
+        lda         #$00
+        sta         $20
+        lda         #$35
+        sta         $01
+        jmp         $0002
+
+; the loop, run at $0002: DDATA read with the I/O in ($01 = $35), written
+; with all RAM ($34)
+zr:
+        .org        $0002
+zr_lp:  lda         DDATA
+        dec         $01
+        sta         ($20),y
+        inc         $01
         iny
         bne         :+
-        inc         TPTR+1
-:       cpy         tr_endl - tramp + TRAMP
-        bne         tr_cp
-        lda         TPTR+1
-        cmp         tr_endh - tramp + TRAMP
-        bne         tr_cp
-tr_nohi: lda        #$00
+        inc         $21
+:       cpy         $22
+        bne         zr_lp
+        lda         $21
+        cmp         $23
+        bne         zr_lp
+        inc         $01             ; $37: ROM back for the return
+        inc         $01
+        rts
+        .reloc
+zr_end:
+
+; ---------------------------------------------------------------------------
+; entry / exit of the service, at the end of the ROM: in ROMH ($A000+),
+; visible whatever the caller's LORAM
+        .segment    "SVCV"
+svc_entry:                          ; from the stub
+        php
+        sei
+        lda         $01
+        pha
+        lda         #$37
+        sta         $01
+        jmp         svc
+svc_tail:                           ; A = 0 / 4, $AE/$AF = end
+        tay
+        pla
+        sta         $01             ; caller's memory configuration
+        cpy         #$01            ; C = error
+        tsx
+        lda         $0101,x         ; caller's P: carry = error
+        and         #$FE
+        adc         #$00
+        sta         $0101,x
+        tya
+        ldx         $AE
+        ldy         $AF
+        jmp         stub_exit
+        .assert     svc_entry >= $A000, lderror, "svc_entry must be in ROMH"
+
+; ---------------------------------------------------------------------------
+; the ILOAD stub, shown by the FPGA at $DF00 in disk mode (not in the ROM)
+        .segment    "STUB"
+stub:   sta         $93             ; verify flag
+        lda         $BA
+        cmp         #$08
+        beq         :+
+        lda         $93
+        jmp         KLOAD           ; not device 8: KERNAL
+:       lda         #$01
+        sta         CART_CTRL       ; menu ROM in
+        jmp         svc_entry
+stub_exit:
+        sta         CART_CTRL       ; A = 0 / 4: menu ROM out
+        plp
+        rts
+
+        .segment    "CODE"
+; ---------------------------------------------------------------------------
+; trampoline (position independent, runs at TRAMP with the cartridge gone)
+tramp:  lda         #$00
         sta         CART_CTRL       ; hide the cartridge
         ldx         #$FF
         txs

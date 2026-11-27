@@ -11,12 +11,12 @@ typedef struct {
     uint16_t blocks;
 } dskent_t;
 
-/* reads the PRG entries of the image file 'img' into ents (as dskent_t),
+/* reads the SEQ / PRG / USR entries of the image file img into ents (as dskent_t),
  * after a ".." entry; returns the count, 0 on error */
 uint8_t disk_open(dirent_t *img, uint8_t is_d81, dirent_t *ents, uint8_t max);
 
-/* loads the file of entry 'e' into RAM like load_prg (main.c);
- * 0 = ok (start, end), else an error message */
+/* loads the file of entry 'e' into RAM like load_prg (main.c), at *start
+ * if not 0, else at its own address; 0 = ok (start, end), else an error */
 const char *disk_load(dskent_t *e, uint16_t *start, uint16_t *end);
 
 /* loader byte sink (crt0.s): RAM below $C000, bytes for $C000-$FFFF staged
