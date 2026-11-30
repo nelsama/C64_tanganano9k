@@ -120,37 +120,51 @@ uint32_t fat_next_raw(uint32_t clus)
 }
 
 /* ---------------------------------------------------------------- walk */
-/* calls cb for every 32-byte entry of directory 'clus' (0 = root), also
- * the deleted ones and the end marker; stops when cb returns non-zero
- * (that value is returned) or at the end of the directory (0). The entry
- * is in fat_buf, at sector w_lba offset w_off. */
-static uint32_t w_lba;
-static uint16_t w_off;
+/* walk(cb) calls cb for every 32-byte entry of a directory from the
+ * position w (w_start: its beginning), also the deleted ones and the end
+ * marker; stops when cb returns non-zero (that value is returned, w is
+ * the entry: in fat_buf at w.off) or at the end of the directory (0). */
+typedef struct {
+    uint32_t clus, lba;     /* cluster (0: FAT16 root), sector */
+    uint16_t nsec, off;     /* sectors left in the cluster / root, offset */
+} wpos_t;
+static wpos_t w;
 
-static uint8_t walk(uint32_t clus, uint8_t (*cb)(uint8_t *e))
+static void w_start(uint32_t clus)
 {
-    uint16_t nsec;          /* sectors left in this cluster / root region */
-    uint8_t  r;
-
     if (clus == 0 && is32) clus = root_clus;
-    if (clus == 0) { w_lba = root_lba; nsec = root_secs; }
-    else           { w_lba = fat_clus_lba(clus); nsec = fat_spc; }
+    w.clus = clus;
+    if (clus == 0) { w.lba = root_lba; w.nsec = root_secs; }
+    else           { w.lba = fat_clus_lba(clus); w.nsec = fat_spc; }
+    w.off = 0;
+}
+
+static uint8_t walk(uint8_t (*cb)(uint8_t *e))
+{
+    uint8_t r;
+
     for (;;) {
-        if (nsec == 0) {
-            if (clus == 0) return 0;                /* end of FAT16 root */
-            clus = fat_next(clus);
-            if (clus == FAT_EOC) return 0;
-            w_lba = fat_clus_lba(clus);
-            nsec = fat_spc;
+        if (w.nsec == 0) {
+            if (w.clus == 0) return 0;              /* end of FAT16 root */
+            w.clus = fat_next(w.clus);
+            if (w.clus == FAT_EOC) return 0;
+            w.lba = fat_clus_lba(w.clus);
+            w.nsec = fat_spc;
         }
-        if (sd_read_sector(w_lba, fat_buf)) return 0;
-        for (w_off = 0; w_off < 512; w_off += 32) {
-            if ((r = cb(fat_buf + w_off))) return r;
-            if (fat_buf[w_off] == 0) return 0;      /* end of directory */
+        if (sd_read_sector(w.lba, fat_buf)) return 0;
+        for (; w.off < 512; w.off += 32) {
+            if ((r = cb(fat_buf + w.off))) return r;
+            if (fat_buf[w.off] == 0) return 0;      /* end of directory */
         }
-        ++w_lba; --nsec;
+        w.off = 0;
+        ++w.lba; --w.nsec;
     }
 }
+
+/* file index of the entry at w after a files page that filled up (the
+ * first of the next page): reading on from there needs no walk from the
+ * start. 0xFFFF: none */
+static uint16_t w_at = 0xFFFF;
 
 static dirent_t *w_ents;
 static uint8_t   w_n, w_max;
@@ -179,8 +193,11 @@ static uint8_t cb_list(uint8_t *e)
 uint8_t fat_readdir(uint32_t clus, dirent_t *ents, uint16_t skip, uint8_t max,
                     uint8_t dirs)
 {
-    w_ents = ents; w_n = 0; w_max = max; w_skip = skip; w_kind = dirs;
-    walk(clus, cb_list);
+    w_ents = ents; w_n = 0; w_max = max; w_kind = dirs;
+    w_skip = skip;
+    if (!dirs && skip >= w_at) w_skip -= w_at;  /* next page: read on */
+    else w_start(clus);
+    w_at = walk(cb_list) && !dirs ? skip + max - 1 : 0xFFFF;
     return w_n;
 }
 
@@ -206,7 +223,7 @@ static const char *w_name;
 static uint8_t cb_find(uint8_t *e)
 {
     if (e[0] == 0 || e[0] == 0xE5) {
-        if (!free_lba) { free_lba = w_lba; free_off = w_off; }
+        if (!free_lba) { free_lba = w.lba; free_off = w.off; }
         return 0;
     }
     return memcmp(e, w_name, 11) == 0 && !(e[11] & 0x18);
@@ -216,8 +233,10 @@ uint8_t fat_find_root(const char *name, dirent_t *e)
 {
     free_lba = 0;
     w_name = name;
-    if (!walk(0, cb_find)) return 1;
-    fill(e, fat_buf + w_off);
+    w_start(0);
+    w_at = 0xFFFF;
+    if (!walk(cb_find)) return 1;
+    fill(e, fat_buf + w.off);
     return 0;
 }
 

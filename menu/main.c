@@ -130,11 +130,11 @@ void status(const char *s)
     put(24, 0, s, 7);
 }
 
-static void hex2(char *d, uint8_t v)
+/* message + error code digit at the bottom right */
+static void status_code(const char *s, uint8_t r)
 {
-    static const char h[] = "0123456789ABCDEF";
-    d[0] = h[v >> 4];
-    d[1] = h[v & 15];
+    status(s);
+    SCREEN[999] = '0' + r;
 }
 
 /* ---------------------------------------------------------------- list */
@@ -305,7 +305,6 @@ static void open_dir(uint32_t clus)
 void main(void)
 {
     uint8_t r, sel = 0, k;
-    char msg[36];
     const char *err;
     uint16_t start, end;
 
@@ -324,9 +323,7 @@ void main(void)
             if (!(r = sd_init())) break;
         }
         if (!r) break;
-        memcpy(msg, "SIN SD (ERROR xx) TECLA REINTENTA", 34);
-        hex2(msg + 14, r);
-        status(msg);
+        status_code("SIN SD - TECLA REINTENTA", r);
         while (!(k = k_getin())) ;
         if (k == K_STOP) run_basic();
         status(m_init);
@@ -334,9 +331,7 @@ void main(void)
     SPI_CTRL = 1;                       /* SCK 3.9 MHz after the init */
     r = fat_mount();
     if (r) {
-        memcpy(msg, "SD SIN FAT16/32 (xx)", 21);
-        hex2(msg + 17, r);
-        status(msg);
+        status_code("SD SIN FAT16/32", r);
         while (k_getin() != K_STOP) ;
         run_basic();
     }
