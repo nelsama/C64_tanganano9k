@@ -16,6 +16,11 @@
 
 extern const char e_nofit[], e_read[], e_empty[];   /* main.c */
 
+/* CBM file name pattern (crt0.s): name_set(p, n), then name_match(16
+ * chars of a directory entry, $A0 padded) = 1 if it matches */
+extern void __fastcall__ name_set(const uint8_t *p, uint8_t n);
+extern uint8_t __fastcall__ name_match(const uint8_t *name);
+
 static uint32_t img_clus;
 static uint8_t  d81;
 
@@ -34,15 +39,16 @@ static uint8_t *read_ts(uint8_t t, uint8_t s)
     return fat_buf + ((uint16_t)off & 256);
 }
 
-uint8_t disk_open(dirent_t *img, uint8_t is_d81, dirent_t *ents, uint8_t max)
+/* walks the directory of the open image: after 'skip' files, the files go
+ * to ents[n..max-1]; with p, only the first file that matches the pattern
+ * set by name_set (crt0.s: '?' any char, '*' the rest), and returns at
+ * once. Returns the new n, 0 on a read error or when nothing matched. */
+static uint8_t scan(dirent_t *ents, uint8_t n, uint8_t max, uint16_t skip,
+                    uint8_t p)
 {
-    uint8_t t, s, i, n = 1, *b, *e, guard = 0;
+    uint8_t t, s, i, *b, *e, guard = 0;
     dskent_t *d;
 
-    img_clus = img->clus;
-    d81 = is_d81;
-    memset(&ents[0], 0, sizeof(dirent_t));     /* ".." back to the folder */
-    memcpy(ents[0].name, "..", 2);
     t = d81 ? 40 : 18;
     s = d81 ? 3 : 1;
     while (t && n < max && ++guard < 80) {
@@ -54,14 +60,41 @@ uint8_t disk_open(dirent_t *img, uint8_t is_d81, dirent_t *ents, uint8_t max)
             /* closed SEQ / PRG / USR files: a 1541 LOADs any of them (games
              * keep scores in SEQ files) */
             if ((uint8_t)(e[2] - 0x81) > 2) continue;
+            if (p && !name_match(e + 5)) continue;
+            if (skip) { --skip; continue; }
             d = (dskent_t *)&ents[n++];
             memcpy(d->name, e + 5, 16);
             d->track = e[3];
             d->sector = e[4];
             d->blocks = e[30] | (e[31] << 8);
+            if (p) return n;
         }
     }
-    return n;
+    return p ? 0 : n;
+}
+
+void disk_open(dirent_t *img, uint8_t is_d81)
+{
+    img_clus = img->clus;
+    d81 = is_d81;
+}
+
+uint8_t disk_page(dirent_t *ents, uint16_t skip, uint8_t max)
+{
+    uint8_t n = 0;
+    if (skip) --skip;                           /* entry 0: ".." */
+    else {
+        memset(&ents[0], 0, sizeof(dirent_t));
+        memcpy(ents[0].name, "..", 2);
+        n = 1;
+    }
+    return scan(ents, n, max, skip, 0);
+}
+
+uint8_t disk_find(const uint8_t *p, uint8_t pn, dskent_t *d)
+{
+    name_set(p, pn);
+    return scan((dirent_t *)d, 0, 1, 0, 1);
 }
 
 const char *disk_load(dskent_t *e, uint16_t *start, uint16_t *end)

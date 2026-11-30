@@ -8,8 +8,10 @@
  *   Joystick in port 2: up/down move, left/right page, fire = RETURN
  *   J               joystick to port 1 / port 2 (for the games), $DE0B
  *
- * Runs as a 16K cartridge, 12K used (crt0.s). RAM $C000-$CFFF is the menu's,
- * so programs are accepted up to $BFFF. */
+ * Runs as a 16K cartridge (crt0.s), RAM $C000-$CFFF. A folder lists its
+ * subfolders first (up to 250, kept at $5000: free RAM while the menu runs)
+ * and then its files, read one page (18) at a time; both in the order of
+ * the card: any number of files. */
 #include <stdint.h>
 #include <string.h>
 #include "lib/sdcard.h"
@@ -29,7 +31,6 @@
 #define JOYSWAP     (*(volatile uint8_t *)0xDE0B)
 #define JIFFY       (*(volatile uint8_t *)0x00A2)   /* KERNAL clock, 1/60 s */
 
-#define MAXENT      110
 #define LIST_ROW    3
 #define LIST_ROWS   18
 
@@ -51,8 +52,12 @@ const char e_empty[] = "ARCHIVO VACIO";
 static const char m_empty[] = "DIRECTORIO VACIO";
 static const char m_init[]  = "INICIANDO SD...";
 
-static dirent_t ents[MAXENT];
-static uint8_t  order[MAXENT];
+static dirent_t ents[LIST_ROWS + 1];   /* the page, + 1 to see if more follow */
+#define MAXDIRS     250
+#define dirs        ((dirent_t *)0x5000)        /* MAXDIRS x 20 bytes */
+static uint8_t  ndirs;
+static uint16_t top;                    /* index of the page's first entry */
+static uint8_t  more;                   /* a next page exists */
 static uint8_t  nent;
 static uint32_t cur_dir;
 static uint8_t  in_img;          /* the list is a disk image (dskent_t) */
@@ -140,23 +145,6 @@ static uint8_t ext_is(uint8_t i, const char *x)
     return memcmp(ents[i].name + 8, x, 3) == 0;
 }
 
-/* directories first, then by name (insertion sort, n <= 120) */
-static void sort(void)
-{
-    uint8_t i, j, t;
-    for (i = 0; i < nent; ++i) order[i] = i;
-    for (i = 1; i < nent; ++i) {
-        t = order[i];
-        for (j = i; j > 0; --j) {
-            uint8_t a = order[j - 1];
-            int8_t d = (int8_t)(is_dir(t) ? 1 : 0) - (int8_t)(is_dir(a) ? 1 : 0);
-            if (d < 0 || (d == 0 && memcmp(ents[a].name, ents[t].name, 11) <= 0)) break;
-            order[j] = a;
-        }
-        order[j] = t;
-    }
-}
-
 /* toggles the reverse video of list row 'row' (selection bar) */
 static void invert(uint8_t row)
 {
@@ -176,7 +164,7 @@ static void draw_entry(uint8_t row, uint8_t i, uint8_t sel)
     memset(line, ' ', 40);
     line[40] = 0;
     if (in_img) {                   /* program of a disk image */
-        if (i == 0) memcpy(line + 2, "..", 2);
+        if (i == 0 && !top) memcpy(line + 2, "..", 2);
         else {
             c = 1;
             b = d->blocks;
@@ -202,12 +190,35 @@ static void draw_entry(uint8_t row, uint8_t i, uint8_t sel)
     if (sel) invert(row);
 }
 
-static void draw_list(uint8_t top, uint8_t sel)
+static void draw_list(uint8_t sel)
 {
     uint8_t r;
     clear_rows(LIST_ROW, LIST_ROW + LIST_ROWS - 1);
-    for (r = 0; r < LIST_ROWS && top + r < nent; ++r)
-        draw_entry(r, order[top + r], top + r == sel);
+    for (r = 0; r < nent; ++r)
+        draw_entry(r, r, r == sel);
+}
+
+/* reads the page at 'top' of the folder (subfolders, then files) or image */
+static void load_page(void)
+{
+    static uint8_t n;
+    static uint16_t f;                  /* files before the page */
+
+    if (in_img) n = disk_page(ents, top, LIST_ROWS + 1);
+    else {
+        n = 0;
+        f = top - ndirs;
+        if (top < ndirs) {              /* subfolders, from RAM */
+            n = ndirs - (uint8_t)top;
+            if (n > LIST_ROWS + 1) n = LIST_ROWS + 1;
+            memcpy(ents, &dirs[(uint8_t)top], n * sizeof(dirent_t));
+            f = 0;
+        }
+        if (n <= LIST_ROWS)             /* files, from the card */
+            n += fat_readdir(cur_dir, &ents[n], f, LIST_ROWS + 1 - n, 0);
+    }
+    more = n > LIST_ROWS;
+    nent = more ? LIST_ROWS : n;
 }
 
 /* ---------------------------------------------------------------- load */
@@ -243,39 +254,21 @@ static const char *load_prg(dirent_t *e, uint16_t *start, uint16_t *end)
 
 /* ---------------------------------------------------------------- LOAD */
 /* KERNAL LOAD from device 8 in disk mode (crt0.s svc): the menu RAM is as
- * at the launch from the image, ents[] = its programs. Name: svc_name,
- * length $B7, "0:" prefix, ",S" / ",P" suffix ignored, '?' any char, '*'
- * anything after. Secondary
- * address $B9 = 0: to $C3/$C4. Returns 0 ($AE/$AF = end) or 4 (not found) */
+ * at the launch from the image (disk.c knows the image). Name: svc_name,
+ * length $B7 (disk_find / name_set: "0:", ",S", '?', '*'). Secondary
+ * address $B9 = 0: to $C3/$C4. Returns 0 ($AE/$AF = end) or 4 (FILE NOT
+ * FOUND) */
 uint8_t svc_name[16];
 
 uint8_t svc_load(void)
 {
-    uint8_t i, j, n = *(uint8_t *)0xB7;
-    const uint8_t *p = svc_name;
-    const char *nm;
     uint16_t start, end;
+    dskent_t d;
 
-    if (n > 16) n = 16;
-    if (n >= 2 && p[1] == ':') { p += 2; n -= 2; }
-    for (j = 0; j < n; ++j)                     /* ",S" / ",P": file type */
-        if (p[j] == ',') n = j;
-    for (i = 1; i < nent; ++i) {
-        nm = ((dskent_t *)&ents[i])->name;
-        for (j = 0; ; ++j) {
-            if (j == n) {
-                if (j == 16 || nm[j] == (char)0xA0) goto found;
-                break;
-            }
-            if (p[j] == '*') goto found;
-            if (p[j] != '?' && p[j] != (uint8_t)nm[j]) break;
-        }
-    }
-    return 4;
-found:
+    if (!disk_find(svc_name, *(uint8_t *)0xB7, &d)) return 4;
     if (*(uint8_t *)0x93) return 0;             /* VERIFY: fine */
     start = *(uint8_t *)0xB9 ? 0 : *(uint16_t *)0xC3;
-    if (disk_load((dskent_t *)&ents[i], &start, &end)) return 4;
+    if (disk_load(&d, &start, &end)) return 4;
     *(uint16_t *)0xAE = end;
     return 0;
 }
@@ -297,20 +290,21 @@ static void header(void)
     put(23, 0, "CRSR/JOYSTICK MUEVE   J CAMBIA PUERTO", 12);
 }
 
-static uint8_t open_dir(uint32_t clus)
+static void open_dir(uint32_t clus)
 {
     in_img = 0;
     cur_dir = clus;
-    nent = fat_readdir(clus, ents, MAXENT);
-    sort();
+    top = 0;
+    ndirs = fat_readdir(clus, dirs, 0, MAXDIRS, 1);
+    load_page();
     clear_rows(1, 1);
     put(1, 0, clus ? "DIRECTORIO" : "RAIZ", 14);
-    return nent;
+    status(nent ? "" : m_empty);
 }
 
 void main(void)
 {
-    uint8_t r, top = 0, sel = 0, k;
+    uint8_t r, sel = 0, k;
     char msg[36];
     const char *err;
     uint16_t start, end;
@@ -353,67 +347,84 @@ void main(void)
         if (!err) err = "PARTIDA GUARDADA";
     }
     open_dir(0);
-    status(err ? err : (nent ? "" : m_empty));
-    draw_list(top, sel);
+    if (err) status(err);
+    draw_list(sel);
 
     joy_last = joy_read();              /* ignore a fire held at start */
     for (;;) {
-        uint8_t old_sel, old_top, full = 0;
+        uint8_t old_sel, full = 0, pg = 0;
         k = get_key();
         if (!k) continue;
         old_sel = sel;
-        old_top = top;
         if (k == K_STOP) run_basic();
         if (k == 'J') { JOYSWAP ^= 1; show_port(); joy_last = joy_read(); continue; }
         if (!nent) continue;
-        if (k == K_DOWN && sel + 1 < nent) ++sel;
-        else if (k == K_UP && sel) --sel;
-        else if (k == K_RIGHT) sel = (sel + LIST_ROWS < nent) ? sel + LIST_ROWS : nent - 1;
-        else if (k == K_LEFT) sel = sel > LIST_ROWS ? sel - LIST_ROWS : 0;
-        else if (k == K_RETURN) {
-            dirent_t *e = &ents[order[sel]];
+        /* up / down in the page, then to the next / previous page;
+         * left / right: page */
+        if (k == K_DOWN) {
+            if (sel + 1 < nent) ++sel;
+            else if (more) { sel = 0; pg = 1; }
+        } else if (k == K_UP) {
+            if (sel) --sel;
+            else if (top) { sel = LIST_ROWS - 1; pg = 2; }
+        } else if (k == K_RIGHT) {
+            if (more) pg = 1;
+        } else if (k == K_LEFT) {
+            if (top) pg = 2;
+        } else if (k == K_RETURN) {
+            /* e = 0 at the end: (back to) the folder cur_dir */
+            uint8_t x = sel;
+            dirent_t *e = &ents[x];
             full = 1;
-            if (in_img && sel == 0) {       /* ".." of a disk image */
-                open_dir(cur_dir);
-                top = 0;
-            } else if (in_img || ext_is(order[sel], "PRG")) {
-                status("CARGANDO...");
-                start = 0;
-                err = in_img ? disk_load((dskent_t *)e, &start, &end)
-                             : load_prg(e, &start, &end);
-                if (!err) run_program(end, (start == 0x0801) | (in_img << 1));
-                status(err);    /* (the list is intact: $C000+ is staged) */
+            err = 0;
+            if (in_img || ext_is(x, "PRG")) {
+                if (!in_img || top || sel) {    /* (".." of an image: back) */
+                    status("CARGANDO...");
+                    start = 0;
+                    err = in_img ? disk_load((dskent_t *)e, &start, &end)
+                                 : load_prg(e, &start, &end);
+                    if (!err) run_program(end, (start == 0x0801) | (in_img << 1));
+                }
+                e = 0;              /* the file may have overwritten the list */
             } else if (e->attr & ATTR_DIR) {
-                open_dir(e->clus);      /* ".." of a first-level dir: 0 = root */
-                top = sel = 0;
-                status(nent ? "" : m_empty);
-            } else if (ext_is(order[sel], "CRT")) {
+                cur_dir = e->clus;  /* ".." of a first-level dir: 0 = root */
+                e = 0;
+            } else if (ext_is(x, "CRT")) {
                 status("CARGANDO CARTUCHO...");
-                status(crt_run(e));             /* returns only on error */
-                open_dir(cur_dir);
-            } else if (ext_is(order[sel], "D64") || ext_is(order[sel], "D81")) {
-                uint8_t i, is81 = ext_is(order[sel], "D81");
+                err = crt_run(e);           /* returns only on error */
+                e = 0;
+            } else if (ext_is(x, "D64") || ext_is(x, "D81")) {
+                uint8_t is81 = ext_is(x, "D81");
 
-                nent = disk_open(e, is81, ents, MAXENT);  /* reads e->clus first */
+                disk_open(e, is81);
+                in_img = 1;
+                top = sel = 0;
+                load_page();
                 if (nent) {
-                    in_img = 1;
-                    for (i = 0; i < nent; ++i) order[i] = i;
                     clear_rows(1, 1);
                     put(1, 0, is81 ? "DISCO .D81" : "DISCO .D64", 5);
                     status(nent > 1 ? "" : "DISCO SIN PROGRAMAS");
                 } else {
-                    status(e_read);
-                    open_dir(cur_dir);
+                    err = e_read;
+                    e = 0;
                 }
-                top = sel = 0;
             } else {
-                status("SOLO .PRG .CRT .D64 .D81");
+                err = "SOLO .PRG .CRT .D64 .D81";
             }
+            if (!e) {
+                open_dir(cur_dir);
+                sel = 0;
+            }
+            if (err) status(err);
         }
-        if (sel < top) top = sel;
-        if (sel >= top + LIST_ROWS) top = sel - LIST_ROWS + 1;
+        if (pg) {                       /* 1: next page, 2: previous */
+            if (pg == 1) top += LIST_ROWS; else top -= LIST_ROWS;
+            load_page();
+            if (sel >= nent) sel = nent - 1;
+            full = 1;
+        }
         /* same page: move the bar only; otherwise redraw the page */
-        if (full || top != old_top) draw_list(top, sel);
-        else if (sel != old_sel) { invert(old_sel - top); invert(sel - top); }
+        if (full) draw_list(sel);
+        else if (sel != old_sel) { invert(old_sel); invert(sel); }
     }
 }

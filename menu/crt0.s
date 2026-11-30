@@ -27,6 +27,7 @@
 ;
         .export     __STARTUP__ : absolute = 1
         .export     _run_program, _run_basic, _ld_begin, _ld_put, _ld_dst
+        .export     _name_set, _name_match
         .import     _main, popax, pushax, _svc_load, _svc_name
         .import     __RAM_START__, __RAM_SIZE__, __STACKSIZE__
         .import     zerobss, copydata
@@ -162,6 +163,82 @@ _ld_put:
         lda         #$00
         rts
 @ovf:   lda         #$01
+        rts
+
+; ---------------------------------------------------------------------------
+; CBM file name patterns (disk.c). name_set(p, n): at most 16 chars, a
+; "0:" prefix and a ",S" / ",P" suffix dropped. name_match(name): 1 if the
+; 16-char directory name ($A0 padded) matches: '?' any char, '*' the rest
+        .segment    "BSS"
+nm_p:   .res        2
+nm_n:   .res        1
+
+        .segment    "CODE"
+_name_set:
+        cmp         #17
+        bcc         :+
+        lda         #16
+:       sta         nm_n
+        jsr         popax
+        sta         ptr1
+        stx         ptr1+1
+        lda         nm_n
+        cmp         #2
+        bcc         @np
+        ldy         #1
+        lda         (ptr1),y
+        cmp         #':'
+        bne         @np
+        lda         ptr1            ; skip "0:"
+        clc
+        adc         #2
+        sta         ptr1
+        bcc         :+
+        inc         ptr1+1
+:       dec         nm_n
+        dec         nm_n
+@np:    ldy         #$FF
+@c:     iny                         ; cut at ','
+        cpy         nm_n
+        bcs         @cd
+        lda         (ptr1),y
+        cmp         #','
+        bne         @c
+        sty         nm_n
+@cd:    lda         ptr1
+        sta         nm_p
+        lda         ptr1+1
+        sta         nm_p+1
+        rts
+
+_name_match:
+        sta         ptr2
+        stx         ptr2+1
+        lda         nm_p
+        sta         ptr1
+        lda         nm_p+1
+        sta         ptr1+1
+        ldy         #$00
+@l:     cpy         nm_n
+        beq         @end
+        lda         (ptr1),y
+        cmp         #'*'
+        beq         @yes
+        cmp         #'?'
+        beq         @nx
+        cmp         (ptr2),y
+        bne         @no
+@nx:    iny
+        bne         @l
+@end:   cpy         #16             ; whole pattern: the name must end
+        beq         @yes
+        lda         (ptr2),y
+        cmp         #$A0
+        bne         @no
+@yes:   lda         #$01
+        .byte       $2C             ; (BIT abs: skips the LDA #0)
+@no:    lda         #$00
+        ldx         #$00
         rts
 
 ; void run_basic(void): back to plain BASIC, nothing loaded

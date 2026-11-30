@@ -154,6 +154,8 @@ static uint8_t walk(uint32_t clus, uint8_t (*cb)(uint8_t *e))
 
 static dirent_t *w_ents;
 static uint8_t   w_n, w_max;
+static uint16_t  w_skip;
+static uint8_t   w_kind;
 
 static void fill(dirent_t *d, const uint8_t *e)
 {
@@ -167,14 +169,17 @@ static uint8_t cb_list(uint8_t *e)
     if (e[0] == 0 || e[0] == 0xE5) return 0;    /* end, deleted */
     if (e[11] == 0x0F || (e[11] & 0x08)) return 0;  /* LFN, label */
     if (e[0] == '.' && e[1] == ' ') return 0;   /* "." */
+    if (((e[11] >> 4) & 1) != w_kind) return 0; /* 1: folders, 0: files */
+    if (w_skip) { --w_skip; return 0; }         /* before the page */
     memcpy(w_ents[w_n].name, e, 11);
     fill(&w_ents[w_n], e);
     return ++w_n == w_max;
 }
 
-uint8_t fat_readdir(uint32_t clus, dirent_t *ents, uint8_t max)
+uint8_t fat_readdir(uint32_t clus, dirent_t *ents, uint16_t skip, uint8_t max,
+                    uint8_t dirs)
 {
-    w_ents = ents; w_n = 0; w_max = max;
+    w_ents = ents; w_n = 0; w_max = max; w_skip = skip; w_kind = dirs;
     walk(clus, cb_list);
     return w_n;
 }

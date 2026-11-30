@@ -22,7 +22,8 @@ extern uint8_t fat_spc;         /* sectors per cluster */
 /* 0 = ok, 1 = read error, 2 = no 55AA, 3 = not FAT16/32 */
 uint8_t  fat_mount(void);
 /* reads directory 'clus' (0 = root) into ents, returns the count (<= max) */
-uint8_t  fat_readdir(uint32_t clus, dirent_t *ents, uint8_t max);
+uint8_t  fat_readdir(uint32_t clus, dirent_t *ents, uint16_t skip, uint8_t max,
+                     uint8_t dirs);
 uint32_t fat_next(uint32_t clus);       /* FAT_EOC at the end of the chain */
 uint32_t fat_clus_lba(uint32_t clus);
 uint32_t fat_next_raw(uint32_t clus);   /* 0 = free, 0xFFFFFFFF = error */
