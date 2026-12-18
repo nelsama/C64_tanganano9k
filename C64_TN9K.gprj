@@ -31,6 +31,7 @@
         <File path="src/memory/c64_roms.vhd" type="file.vhdl" enable="1"/>
         <File path="src/memory/psram_chan.vhd" type="file.vhdl" enable="1"/>
         <File path="src/c64/mos6526.v" type="file.verilog" enable="1"/>
+        <File path="src/c64/reu_lite.v" type="file.verilog" enable="1"/>
         <File path="src/c64/sid/sid_dac.sv" type="file.verilog" enable="1"/>
         <File path="src/c64/sid/sid_envelope.sv" type="file.verilog" enable="1"/>
         <File path="src/c64/sid/sid_filter.sv" type="file.verilog" enable="1"/>

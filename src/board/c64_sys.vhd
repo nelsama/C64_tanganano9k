@@ -159,6 +159,15 @@ architecture rtl of c64_sys is
   signal c_exrom, c_game : std_logic;
   signal c_iodata  : unsigned(7 downto 0);
   signal dsk_mode, stub_sel : std_logic := '0';
+  -- REU (1750, 512 KB in die 1 at 0x200000; src/c64/reu_lite.v)
+  signal io_rd, reu_on, reu_rst, reu_cs, ff00_wr : std_logic;
+  signal reu_req, reu_we, reu_done, reu_irq : std_logic;
+  signal dma_req, dma_cycle, dma_we : std_logic;
+  signal reu_addr  : std_logic_vector(18 downto 0);
+  signal reu_wdat, reu_dout, dma_dout : std_logic_vector(7 downto 0);
+  signal dma_din   : unsigned(7 downto 0);
+  signal dma_addr  : std_logic_vector(15 downto 0);
+  signal reu_wcnt  : unsigned(5 downto 0) := (others => '0');
   signal stub_q    : unsigned(7 downto 0) := (others => '0');
   signal joy_swap  : std_logic;
   signal joy_p1, joy_p2 : std_logic_vector(6 downto 0);
@@ -313,8 +322,9 @@ begin
       romL => roml, romH => romh, UMAXromH => open,
       IO7 => open, IOE => ioe, IOF => iof,
       freeze_key => freeze_key, mod_key => open, tape_play => open,
-      dma_req => '0', dma_cycle => open, dma_addr => (others => '0'),
-      dma_dout => (others => '0'), dma_din => open, dma_we => '0', irq_ext_n => '1',
+      dma_req => dma_req, dma_cycle => dma_cycle, dma_addr => unsigned(dma_addr),
+      dma_dout => unsigned(dma_dout), dma_din => dma_din, dma_we => dma_we,
+      irq_ext_n => not reu_irq,
       joyA => joy_p1, joyB => joy_p2,
       pot1 => pot_p1, pot2 => x"00", pot3 => pot_p2, pot4 => x"00",
       audio_l => sid_l, audio_r => sid_r,
@@ -355,27 +365,63 @@ begin
   cart_rd <= (roml or romh) and crt_act and not ram_we and not flash_ovr;
   -- EasyFlash flash busy / autoselect: the CPU reads status or ID
   core_din <= flash_q when flash_ovr = '1' and (roml = '1' or romh = '1') else ram_din;
-  -- die 1 writes: the menu (image, menu mode) or the flash (CRT mode)
-  d1_wr   <= io_wr or fl_wr;
-  d1_addr <= fl_addr when fl_wr = '1' else io_addr;
-  d1_data <= fl_data when fl_wr = '1' else io_data;
+  -- die 1: the menu (image, menu mode), the flash (CRT mode), the REU
+  d1_wr   <= io_wr or fl_wr or (reu_req and reu_we);
+  d1_rd   <= io_rd or (reu_req and not reu_we);
+  d1_addr <= fl_addr when fl_wr = '1' else
+             "100" & reu_addr when reu_req = '1' else io_addr;
+  d1_data <= fl_data when fl_wr = '1' else
+             reu_wdat when reu_req = '1' else io_data;
 
   c_exrom  <= crt_exrom when crt_act = '1' else not cart_en;
   c_game   <= crt_game  when crt_act = '1' else not cart_en;
   c_iodata <= cart_dout when crt_act = '1' else
-              stub_q    when stub_sel = '1' else io_dout;
+              stub_q    when stub_sel = '1' else
+              unsigned(reu_dout) when reu_on = '1' and iof = '1' else io_dout;
 
-  -- disk mode: the KERNAL LOAD stub (32 bytes, menu crt0.s) at $DF00, read
+  -- disk mode: the KERNAL LOAD stub (32 bytes, menu crt0.s) at $DFE0, read
   -- on the CPU access pulse like the c64_io registers
   process(clk32)
   begin
     if rising_edge(clk32) then
       if phi2_n = '1' then
-        stub_sel <= iof and dsk_mode;
+        stub_sel <= iof and dsk_mode and ram_addr(7) and ram_addr(6) and ram_addr(5);
         stub_q   <= unsigned(STUB_ROM(to_integer(ram_addr(4 downto 0))));
       end if;
     end if;
   end process;
+
+  ---------------------------------------------------------------- REU
+  -- on while a program runs (not in the menu, not with a CRT: EasyFlash RAM
+  -- is at $DF00 too); $DFE0-$DFFF belong to the disk-mode stub
+  reu_on  <= not cart_en and not crt_act;
+  reu_rst <= not core_rstn or not reu_on;
+  reu_cs  <= iof and reu_on and not (dsk_mode and ram_addr(7) and ram_addr(6) and ram_addr(5));
+  ff00_wr <= '1' when phi2_n = '1' and ram_we = '1' and ram_addr = x"FF00" else '0';
+  -- REU RAM done: reads when the byte is back, writes after 40 clk (die 1
+  -- takes one request at a time)
+  process(clk32)
+  begin
+    if rising_edge(clk32) then
+      if reu_req = '1' and reu_we = '1' then
+        reu_wcnt <= to_unsigned(40, 6);
+      elsif reu_wcnt /= 0 then
+        reu_wcnt <= reu_wcnt - 1;
+      end if;
+    end if;
+  end process;
+  reu_done <= '1' when d1_qv = '1' or reu_wcnt = 1 else '0';
+
+  u_reu : entity work.reu_lite
+    port map (
+      clk => clk32, reset => reu_rst,
+      dma_req => dma_req, dma_cycle => dma_cycle, dma_addr => dma_addr,
+      dma_dout => dma_dout, dma_din => std_logic_vector(dma_din), dma_we => dma_we,
+      ram_req => reu_req, ram_we => reu_we, ram_done => reu_done,
+      ram_addr => reu_addr, ram_dout => reu_wdat, ram_din => d1_q,
+      cpu_addr => std_logic_vector(ram_addr(4 downto 0)), cpu_cs => reu_cs,
+      cpu_we => ram_we, cpu_dout => std_logic_vector(ram_dout), cpu_din => reu_dout,
+      ff00_wr => ff00_wr, irq => reu_irq);
 
   u_io : entity work.c64_io
     port map (
@@ -385,7 +431,7 @@ begin
       cart_en => cart_en, joy_swap => joy_swap, disk_mode => dsk_mode,
       launch => launch, crt_type => crt_type, exrom0 => exrom0, game0 => game0,
       d1_wr => io_wr, d1_addr => io_addr, d1_data => io_data,
-      d1_rd => d1_rd, d1_q => d1_q, d1_qv => d1_qv,
+      d1_rd => io_rd, d1_q => d1_q, d1_qv => d1_qv,
       dirty => dirty, dirty_clr => dclr,
       sd_sck => sd_sck, sd_mosi => sd_mosi, sd_cs_n => sd_cs_n, sd_miso => sd_miso,
       dbg_start => io_dstart, dbg_data => io_ddata, dbg_busy => dbg_busy);

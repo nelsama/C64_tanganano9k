@@ -51,6 +51,7 @@ const char e_read[]  = "ERROR DE LECTURA";
 const char e_empty[] = "ARCHIVO VACIO";
 static const char m_empty[] = "DIRECTORIO VACIO";
 static const char m_init[]  = "INICIANDO SD...";
+static const char m_load[]  = "CARGANDO...";
 
 static dirent_t ents[LIST_ROWS + 1];   /* the page, + 1 to see if more follow */
 #define MAXDIRS     250
@@ -374,7 +375,7 @@ void main(void)
             err = 0;
             if (in_img || ext_is(x, "PRG")) {
                 if (!in_img || top || sel) {    /* (".." of an image: back) */
-                    status("CARGANDO...");
+                    status(m_load);
                     start = 0;
                     err = in_img ? disk_load((dskent_t *)e, &start, &end)
                                  : load_prg(e, &start, &end);
@@ -385,7 +386,7 @@ void main(void)
                 cur_dir = e->clus;  /* ".." of a first-level dir: 0 = root */
                 e = 0;
             } else if (ext_is(x, "CRT")) {
-                status("CARGANDO CARTUCHO...");
+                status(m_load);
                 err = crt_run(e);           /* returns only on error */
                 e = 0;
             } else if (ext_is(x, "D64") || ext_is(x, "D81")) {

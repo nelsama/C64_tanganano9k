@@ -40,7 +40,7 @@
 --   $DE1A  LAUNCH   (W)  start the cartridge: c64_cart takes over, the menu
 --                        cartridge goes away and the C64 is reset
 --   $DE1B  DSKMODE  (W)  bit 0: disk mode, the KERNAL LOAD stub shows at
---                        $DF00 (c64_sys, menu crt0.s); cleared by reset
+--                        $DFE0 (c64_sys, menu crt0.s); cleared by reset
 --   Other addresses of $DE00-$DEFF read $FF.
 --
 -- Bus timing (FPGA64 core, clk32): register writes and reads happen on the

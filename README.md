@@ -28,15 +28,17 @@ placa queda libre para otras aplicaciones. Está basado en FPGA64 / C64Nano.
 | Modo disco | Tras arrancar un programa de un `.D64` / `.D81`, `LOAD` al dispositivo 8 lee de esa imagen (juegos multiparte) |
 | Cartuchos | Normal 8K/16K/Ultimax, Ocean, C64GS/System 3, Magic Desk, EasyFlash; imagen en el segundo chip de PSRAM |
 | EasyFlash | Chips de flash emulados para EAPI: las partidas se guardan en `EFSAVES.DAT` de la SD |
+| REU | 1750 de 512 KB (`src/c64/reu_lite.v`) en el segundo chip de PSRAM: STASH, FETCH, SWAP, VERIFY, autoload, IRQ, disparo por `$FF00`. Activa mientras corre un programa (no en el menú ni con un `.CRT`) |
 
-Uso de la FPGA: 8130 / 8640 de lógica (95 %), 26 / 26 BSRAM (22 de ellas las
-ROMs y el menú), 4264 / 4320 CLS: llena. Cumple tiempos con la opción de
-colocación 2 de Gowin (el reloj de 31,5 MHz del C64 llega a 33 MHz). Sin
+Uso de la FPGA: 8585 / 8640 de lógica (100 %), 26 / 26 BSRAM (22 de ellas las
+ROMs y el menú), 4320 / 4320 CLS: **llena, no cabe nada más**. Cumple tiempos
+con la opción de colocación 2 de Gowin (el reloj de 31,5 MHz del C64 llega a
+34 MHz). Sin
 emulación del lápiz óptico del VIC. NetSID (`src/sound/netsid`) queda como SID
 alternativo más pequeño (~1200 de lógica menos), no se compila.
 
 Sin disquetera emulada (sí LOAD desde imágenes y puerto IEC para una real),
-casete, REU ni NTSC; ver
+casete ni NTSC; ver
 [docs/factibilidad.md](docs/factibilidad.md).
 
 ## Qué necesitas
@@ -160,7 +162,7 @@ partes con el `LOAD` del KERNAL.
 - Nombres con `0:`, sufijo `,S` / `,P` (se ignora), comodines `?` y `*`.
   `LOAD"X",8` carga en `$0801`; `LOAD"X",8,1` en la dirección del archivo.
 - Cómo funciona: el vector `ILOAD` ($0330) apunta a una rutina de 26 bytes
-  que la FPGA muestra en `$DF00`. Para el dispositivo 8 enciende la ROM del
+  que la FPGA muestra en `$DFE0` (`$DF00-$DFDF` es la REU). Para el dispositivo 8 enciende la ROM del
   menú, guarda la página cero y `$C000-$CFFF` del juego en la PSRAM, trae el
   estado del menú (FAT, directorio de la imagen) y carga con el código de
   siempre; después lo deja todo como estaba. Otros dispositivos: KERNAL.
@@ -238,6 +240,11 @@ Unos 300 ms de simulación tardan ~20 minutos.
   y datos por encima de `$C000` (Corescape: datos sobre `$C000` sin modo
   disco, funciona; Pacman: modo disco sin `$C000`, funciona). Próxima
   prueba: el mismo programa extraído a `.PRG` y cargado desde una carpeta.
+- **Sonic (`Sonic_the_Hedgehog_R5.d81`)**: con la REU y la carga compatible
+  (tecla C) carga sus partes con LOAD, pero el servicio de LOAD usa más pila
+  que el KERNAL y pisa su descompresor ($0100-$01EF): queda en el efecto de
+  rayas. Guardar / restaurar la página 1 funciona en el emulador y falla en la
+  placa (en estudio).
 - `SAVE` a la imagen (récords de Pacman, etc.): no implementado.
 - Juegos EasyFlash guardados por un KungFu Flash traen el EAPI del KFF:
   arrancan, pero no pueden guardar (habría que sustituir su EAPI al cargar).

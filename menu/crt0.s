@@ -18,7 +18,7 @@
 ;
 ; KERNAL LOAD service ("disk mode", after a program started from a .D64 /
 ; .D81): LOAD from device 8 reads the file from that same image. The
-; vector ILOAD ($0330) points to a 26-byte stub that the FPGA shows at $DF00
+; vector ILOAD ($0330) points to a 26-byte stub that the FPGA shows at $DFE0
 ; (IO2) in disk mode (segment STUB, built into c64_sys). For device 8 the
 ; stub turns the menu ROM on and enters svc: the game's zero page $02-$27
 ; and RAM $C000-$CFFF go to PSRAM die 1, the menu RAM saved at the launch
@@ -39,11 +39,11 @@ DADDR_L     = $DE10
 DADDR_M     = $DE11
 DADDR_H     = $DE12
 DDATA       = $DE13
-DSKMODE     = $DE1B             ; bit 0: disk mode (stub at $DF00)
+DSKMODE     = $DE1B             ; bit 0: disk mode (stub at $DFE0)
 STAGE_H     = $3E               ; staging: die 1 $3E0000-$3E3FFF
 MSNAP_M     = $40               ;   $3E4000 menu RAM $C000-$CFFF at launch
 GSAVE_M     = $50               ;   $3E5000 game RAM $C000-$CFFF in svc
-GZP_M       = $60               ;   $3E6000 game zero page $02-$27, name
+GZP_M       = $60               ;   $3E6100 game zero page $02-$27, name
 ILOAD       = $0330
 KLOAD       = $F4A5             ; KERNAL LOAD after the vector
 
@@ -340,7 +340,7 @@ page_set:
 ; KERNAL LOAD service, entered from svc_entry with the menu ROM on, $01 =
 ; $37, IRQs off. Out: A = 0 (ok, $AE/$AF = end) or 4 (FILE NOT FOUND)
 svc:    ldx         #$00            ; game zero page + file name -> die 1
-        ldy         #GZP_M
+        ldy         #GZP_M+1
         jsr         daddr
         ldx         #$02
 @z:     lda         $00,x
@@ -359,7 +359,7 @@ svc:    ldx         #$00            ; game zero page + file name -> die 1
         ldy         #MSNAP_M        ; menu RAM back
         jsr         page_in
         ldx         #$26            ; the file name -> svc_name
-        ldy         #GZP_M
+        ldy         #GZP_M+1
         jsr         daddr
         ldx         #$00
 @r:     lda         DDATA
@@ -399,7 +399,7 @@ svc:    ldx         #$00            ; game zero page + file name -> die 1
 @nohi:  pla
         pla
 @zp:    ldx         #$00            ; game zero page back
-        ldy         #GZP_M
+        ldy         #GZP_M+1
         jsr         daddr
         ldx         #$02
 @zr:    lda         DDATA
@@ -488,7 +488,8 @@ svc_tail:                           ; A = 0 / 4, $AE/$AF = end
         .assert     svc_entry >= $A000, lderror, "svc_entry must be in ROMH"
 
 ; ---------------------------------------------------------------------------
-; the ILOAD stub, shown by the FPGA at $DF00 in disk mode (not in the ROM)
+; the ILOAD stub, shown by the FPGA at $DFE0 in disk mode (not in the ROM;
+; $DF00-$DFDF is the REU)
         .segment    "STUB"
 stub:   sta         $93             ; verify flag
         lda         $BA
