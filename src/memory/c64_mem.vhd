@@ -102,7 +102,7 @@ architecture rtl of c64_mem is
   signal q_dat   : std_logic_vector(7 downto 0) := (others => '0');
 
   -- memclk side
-  signal t_d     : std_logic := '0';
+  signal t_s, t_d : std_logic := '0';
   signal rd, wr  : std_logic := '0';
   signal adr     : std_logic_vector(21 downto 0) := (others => '0');
   signal din     : std_logic_vector(15 downto 0) := (others => '0');
@@ -117,7 +117,7 @@ architecture rtl of c64_mem is
   signal rdone   : std_logic := '0';     -- toggles when rbyte is updated
 
   -- back in clk32
-  signal r_d     : std_logic := '0';
+  signal r_s, r_d : std_logic := '0';
   signal din_i   : unsigned(7 downto 0) := (others => '1');
 
   -- BSRAM ROMs: address registered on ram_ce, data 1 clk later, to din_i
@@ -132,7 +132,7 @@ architecture rtl of c64_mem is
   signal q1_tgl, q1_wr : std_logic := '0';
   signal q1_adr  : std_logic_vector(21 downto 0) := (others => '0');
   signal q1_dat  : std_logic_vector(7 downto 0) := (others => '0');
-  signal t1_d    : std_logic := '0';
+  signal t1_s, t1_d : std_logic := '0';
   signal rd1, wr1 : std_logic := '0';
   signal adr1    : std_logic_vector(21 downto 0) := (others => '0');
   signal din1    : std_logic_vector(15 downto 0) := (others => '0');
@@ -141,7 +141,7 @@ architecture rtl of c64_mem is
   signal st1     : st_t := S_IDLE;
   signal is_rd1  : std_logic := '0';
   signal rbyte1  : std_logic_vector(7 downto 0) := (others => '1');
-  signal rdone1, r1_d : std_logic := '0';
+  signal rdone1, r1_s, r1_d : std_logic := '0';
   signal q1_io, io1  : std_logic := '0';     -- request from d1_rd (menu)
   signal d1_q_i  : std_logic_vector(7 downto 0) := (others => '1');
   signal d1_qv_i : std_logic := '0';
@@ -204,15 +204,25 @@ begin
         q1_tgl <= not q1_tgl;
       end if;
 
-      -- read data back. rdone / rbyte are memclk registers of the same PLL
-      -- (synchronous, at least half a clk32 of setup): no synchronizer.
-      r_d <= rdone;
-      if rdone /= r_d then
+      -- read data back. rdone / rbyte change on a memclk edge that can be
+      -- the same instant as this clk32 edge. The timing analysis assumes no
+      -- skew between memclk and clk32 (CLKOUT / CLKOUTD of the PLL), but on
+      -- the chip a few hundred ps decide if the toggle is seen at this edge
+      -- or the next one, and a register that saw it while its neighbour did
+      -- not lost the read (the byte never reached the CPU). Which registers
+      -- were at risk changed with the placement: small unrelated changes
+      -- broke the disk loads. Now the toggle first goes through r_s: it is
+      -- detected exactly once (r_s /= r_d), one or two clk32 later, and
+      -- rbyte has been stable for at least one clk32 by then.
+      r_s <= rdone;
+      r_d <= r_s;
+      if r_s /= r_d then
         din_i <= unsigned(rbyte);
       end if;
-      r1_d <= rdone1;
+      r1_s <= rdone1;
+      r1_d <= r1_s;
       d1_qv_i <= '0';
-      if rdone1 /= r1_d then
+      if r1_s /= r1_d then
         if io1 = '1' then                       -- menu read-ahead
           d1_q_i  <= rbyte1;
           d1_qv_i <= '1';
@@ -237,14 +247,17 @@ begin
     if rising_edge(clk) then
       rd <= '0';
       wr <= '0';
-      t_d <= q_tgl;                   -- q_tgl: clk32 register, synchronous
+      -- q_tgl: clk32 register, can change at this very edge (see r_s):
+      -- one more stage, so q_adr / q_dat / q_wr are stable when taken
+      t_s <= q_tgl;
+      t_d <= t_s;
       if busy = '0' and busy1 = '0' then
         ready_i <= '1';
       end if;
 
       case st is
         when S_IDLE =>
-          if q_tgl /= t_d and ready_i = '1' then
+          if t_s /= t_d and ready_i = '1' then
             adr   <= q_adr;
             din   <= q_dat & q_dat;
             is_rd <= not q_wr;
@@ -266,7 +279,7 @@ begin
             st <= S_IDLE;
           end if;
       end case;
-      if st /= S_IDLE and q_tgl /= t_d then
+      if st /= S_IDLE and t_s /= t_d then
         ovr <= '1';
       end if;
 
@@ -284,10 +297,11 @@ begin
     if rising_edge(clk) then
       rd1 <= '0';
       wr1 <= '0';
-      t1_d <= q1_tgl;
+      t1_s <= q1_tgl;                 -- one more stage, as t_s
+      t1_d <= t1_s;
       case st1 is
         when S_IDLE =>
-          if q1_tgl /= t1_d and ready_i = '1' then
+          if t1_s /= t1_d and ready_i = '1' then
             adr1   <= q1_adr;
             din1   <= q1_dat & q1_dat;
             is_rd1 <= not q1_wr;

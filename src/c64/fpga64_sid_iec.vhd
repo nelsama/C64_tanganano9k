@@ -748,7 +748,10 @@ port map (
 	cnt_in => cnt2_i,
 	cnt_out => cnt2_o,
 
-	tod => todclk,
+	-- TN9K: CIA2 time of day stopped (registers still read / write): its
+	-- BCD counters and alarm are pruned, the room needed by the PSRAM
+	-- clock-crossing stages (c64_mem). Games time with the CIA1 TOD.
+	tod => '0',
 
 	irq_n => irq_cia2
 );

@@ -172,7 +172,7 @@ architecture rtl of c64_sys is
   signal joy_swap  : std_logic;
   signal joy_p1, joy_p2 : std_logic_vector(6 downto 0);
   signal iec_atn_o, iec_clk_o, iec_data_o : std_logic;
-  signal iec_clk_s, iec_data_s : std_logic_vector(1 downto 0) := "11";
+  signal iec_clk_s, iec_data_s : std_logic_vector(1 downto 0);
   signal pot_p1, pot_p2 : std_logic_vector(7 downto 0);
   signal phi2_n    : std_logic;
   signal ioe, roml : std_logic;
@@ -289,20 +289,18 @@ begin
   pot_p2 <= x"FF" when joy_fire2 = '0' and joy_swap = '0' else x"00";
   pot_p1 <= x"FF" when joy_fire2 = '0' and joy_swap = '1' else x"00";
 
-  -- IEC bus: the core gives / takes line levels ('1' = released). Open
-  -- drain outputs, inputs synchronised. RESET follows the C64 reset (the
-  -- drive resets with S1 and when a cartridge starts).
-  iec_atn   <= '0' when iec_atn_o  = '0' else 'Z';
-  iec_clk   <= '0' when iec_clk_o  = '0' else 'Z';
-  iec_data  <= '0' when iec_data_o = '0' else 'Z';
-  iec_reset <= '0' when core_rstn  = '0' else 'Z';
-  process(clk32)
-  begin
-    if rising_edge(clk32) then
-      iec_clk_s  <= iec_clk_s(0) & iec_clk;
-      iec_data_s <= iec_data_s(0) & iec_data;
-    end if;
-  end process;
+  -- IEC bus: no external drive is ever used (disks come from the SD card
+  -- through the disk-mode LOAD). The pins float and the weak pull-ups let
+  -- CLK / DATA read low at random, so the KERNAL saw a "present" device 8 and
+  -- games with their own drive detection (Sonic) started an IEC fast loader
+  -- and hung. The core sees an empty bus: each line reads back only what the
+  -- C64 itself drives, and the pins stay high impedance.
+  iec_atn   <= 'Z';
+  iec_clk   <= 'Z';
+  iec_data  <= 'Z';
+  iec_reset <= 'Z';
+  iec_clk_s  <= iec_clk_o  & iec_clk_o;
+  iec_data_s <= iec_data_o & iec_data_o;
 
   u_c64 : entity work.fpga64_sid_iec
     port map (
@@ -365,6 +363,7 @@ begin
   cart_rd <= (roml or romh) and crt_act and not ram_we and not flash_ovr;
   -- EasyFlash flash busy / autoselect: the CPU reads status or ID
   core_din <= flash_q when flash_ovr = '1' and (roml = '1' or romh = '1') else ram_din;
+
   -- die 1: the menu (image, menu mode), the flash (CRT mode), the REU
   d1_wr   <= io_wr or fl_wr or (reu_req and reu_we);
   d1_rd   <= io_rd or (reu_req and not reu_we);
