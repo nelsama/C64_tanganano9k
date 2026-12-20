@@ -30,6 +30,7 @@
         .export     _name_set, _name_match
         .import     _main, popax, pushax, _svc_load, _svc_name
         .import     __RAM_START__, __RAM_SIZE__, __STACKSIZE__
+        .import     __BSS_RUN__, __BSS_SIZE__
         .import     zerobss, copydata
         .importzp   c_sp, ptr1, ptr2, tmp1
 
@@ -44,6 +45,9 @@ STAGE_H     = $3E               ; staging: die 1 $3E0000-$3E3FFF
 MSNAP_M     = $40               ;   $3E4000 menu RAM $C000-$CFFF at launch
 GSAVE_M     = $50               ;   $3E5000 game RAM $C000-$CFFF in svc
 GZP_M       = $60               ;   $3E6100 game zero page $02-$27, name
+P1SAVE      = $CD00             ; game page 1 during svc (free menu RAM,
+                                ; below the C stack)
+SVCJ        = $BFDC             ; JMP svc_entry (segment SVCJ)
 ILOAD       = $0330
 KLOAD       = $F4A5             ; KERNAL LOAD after the vector
 
@@ -262,6 +266,8 @@ _run_program:
         beq         @nod
         lda         #$01
         sta         DSKMODE
+        lda         #$08            ; last device: 8 (boots reuse $BA)
+        sta         $BA
         lda         #<stub
         sta         ILOAD
         lda         #>stub
@@ -358,6 +364,11 @@ svc:    ldx         #$00            ; game zero page + file name -> die 1
         jsr         page_out
         ldy         #MSNAP_M        ; menu RAM back
         jsr         page_in
+        ldx         #$00            ; game page 1 (stack) -> P1SAVE: the C
+@s:     lda         $0100,x         ; code needs more stack than the KERNAL
+        sta         P1SAVE,x        ; LOAD, and games keep code below their
+        inx                         ; stack (Sonic: decruncher $0100-$01EF)
+        bne         @s
         ldx         #$26            ; the file name -> svc_name
         ldy         #GZP_M+1
         jsr         daddr
@@ -382,6 +393,12 @@ svc:    ldx         #$00            ; game zero page + file name -> die 1
         pha
         lda         ld_hi
         pha
+        tsx                         ; page 1 back, only below the stack
+@pb:    lda         P1SAVE,x        ; pointer (above it: this routine's
+        sta         $0100,x         ; bytes and the caller's)
+        dex
+        cpx         #$FF
+        bne         @pb
         ldy         #GSAVE_M        ; game RAM $C000-$CFFF back
         jsr         page_in
         pla
@@ -486,10 +503,15 @@ svc_tail:                           ; A = 0 / 4, $AE/$AF = end
         ldy         $AF
         jmp         stub_exit
         .assert     svc_entry >= $A000, lderror, "svc_entry must be in ROMH"
+        .assert     __BSS_RUN__ + __BSS_SIZE__ <= P1SAVE, lderror, "BSS reaches P1SAVE"
+        .assert     __RAM_START__ + __RAM_SIZE__ >= P1SAVE + $100, lderror, "C stack below P1SAVE"
 
 ; ---------------------------------------------------------------------------
 ; the ILOAD stub, shown by the FPGA at $DFE0 in disk mode (not in the ROM;
 ; $DF00-$DFDF is the REU)
+        .segment    "SVCJ"          ; $BFDC, fixed (cart.cfg)
+        jmp         svc_entry
+
         .segment    "STUB"
 stub:   sta         $93             ; verify flag
         lda         $BA
@@ -499,7 +521,8 @@ stub:   sta         $93             ; verify flag
         jmp         KLOAD           ; not device 8: KERNAL
 :       lda         #$01
         sta         CART_CTRL       ; menu ROM in
-        jmp         svc_entry
+        jmp         SVCJ            ; fixed: the stub (FPGA logic) never
+                                ; changes when the menu does
 stub_exit:
         sta         CART_CTRL       ; A = 0 / 4: menu ROM out
         plp

@@ -288,7 +288,7 @@ static void header(void)
     put(0, 0, "C64 TN9K  -  MICROSD", 13);
     show_port();
     put(22, 0, "RETURN/DISPARO CARGA   RUN/STOP BASIC", 12);
-    put(23, 0, "CRSR/JOYSTICK MUEVE   J CAMBIA PUERTO", 12);
+    put(23, 0, "CRSR/JOY MUEVE   J PUERTO", 12);
 }
 
 static void open_dir(uint32_t clus)
