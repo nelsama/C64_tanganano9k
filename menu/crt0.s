@@ -354,12 +354,7 @@ svc:    ldx         #$00            ; game zero page + file name -> die 1
         inx
         cpx         #$28
         bne         @z
-        ldy         #$00
-@n:     lda         ($BB),y
-        sta         DDATA
-        iny
-        cpy         #16
-        bne         @n
+        jsr         name_cp
         ldy         #GSAVE_M        ; game RAM $C000-$CFFF -> die 1
         jsr         page_out
         ldy         #MSNAP_M        ; menu RAM back
@@ -511,6 +506,21 @@ svc_tail:                           ; A = 0 / 4, $AE/$AF = end
 ; $DF00-$DFDF is the REU)
         .segment    "SVCJ"          ; $BFDC, fixed (cart.cfg)
         jmp         svc_entry
+
+; the file name (16 bytes at ($BB)) -> DDATA. Read with $01 = $36: in 16K
+; mode LORAM = 0 maps ROML out, so a name at $8000-$9FFF (BASIC strings sit
+; just below $A000) is the game's RAM, not the menu ROM; this code is in
+; ROMH and stays. KERNAL and I/O are in, as for a LOAD on a real C64.
+name_cp:
+        dec         $01             ; $37 -> $36
+        ldy         #$00
+@n:     lda         ($BB),y
+        sta         DDATA
+        iny
+        cpy         #16
+        bne         @n
+        inc         $01
+        rts
 
         .segment    "STUB"
 stub:   sta         $93             ; verify flag
