@@ -576,7 +576,11 @@ tr_kb:    lda         runtxt - tramp + TRAMP,x
         bpl         tr_kb
         lda         #$04
         sta         $C6
-        jmp         tr_basic
+        bne         tr_basic        ; always (A = 4). NOT jmp: the trampoline
+                                ; runs at TRAMP with the cartridge gone, a
+                                ; jmp went to the ROM address ($83xx), now
+                                ; RAM: random crashes, and a BRK there reset
+                                ; the KERNAL vectors (ILOAD) before RUN
         ; nothing loaded: NEW + CLR. RAMTAS cleared the zero page, so without
         ; it VARTAB ($2D) = 0 and the first BASIC line typed hangs the C64.
 tr_new: jsr         $A644

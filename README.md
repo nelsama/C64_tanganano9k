@@ -238,13 +238,14 @@ Unos 300 ms de simulación tardan ~20 minutos.
   no termina. En el emulador 6502 de prueba la carga queda idéntica al
   archivo y el juego llega al título. Es el primer caso que junta modo disco
   y datos por encima de `$C000` (Corescape: datos sobre `$C000` sin modo
-  disco, funciona; Pacman: modo disco sin `$C000`, funciona). Próxima
-  prueba: el mismo programa extraído a `.PRG` y cargado desde una carpeta.
-- **Sonic (`Sonic_the_Hedgehog_R5.d81`)**: con la REU y la carga compatible
-  (tecla C) carga sus partes con LOAD, pero el servicio de LOAD usa más pila
-  que el KERNAL y pisa su descompresor ($0100-$01EF): queda en el efecto de
-  rayas. Guardar / restaurar la página 1 funciona en el emulador y falla en la
-  placa (en estudio).
+  disco, funciona; Pacman: modo disco sin `$C000`, funciona). Volver a
+  probar: el arranque con RUN tenía un salto absoluto a la ROM del menú ya
+  apagada (ver Sonic), que probablemente también lo afectaba.
+- **Sonic (`Sonic_the_Hedgehog_R5.d81`)**: resuelto. Funciona con la REU y la
+  carga compatible (tecla C, luego G). Fallaba porque el trampolín, con el
+  cartucho ya oculto, saltaba con `jmp` a una dirección de la ROM del menú:
+  ejecutaba lo que hubiera en la RAM, y un BRK ahí reiniciaba los vectores
+  del KERNAL (ILOAD perdido: sus LOAD iban al bus IEC vacío).
 - `SAVE` a la imagen (récords de Pacman, etc.): no implementado.
 - Juegos EasyFlash guardados por un KungFu Flash traen el EAPI del KFF:
   arrancan, pero no pueden guardar (habría que sustituir su EAPI al cargar).
