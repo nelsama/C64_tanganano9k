@@ -6,7 +6,9 @@
  *   CRSR up/down    move          CRSR left/right  page
  *   RETURN          open / load   RUN/STOP         BASIC
  *   Joystick in port 2: up/down move, left/right page, fire = RETURN
- *   J               joystick to port 1 / port 2 (for the games), $DE0B
+ *   Up from the first entry: the bar in row 0 (left/right, fire = change)
+ *   J, bar          joystick to port 1 / port 2 (for the games), $DE0B
+ *   V, bar          PAL / NTSC: $DE0B bit 7, the FPGA restarts in the other
  *
  * Runs as a 16K cartridge (crt0.s), RAM $C000-$CFFF. A folder lists its
  * subfolders first (up to 250, kept at $5000: free RAM while the menu runs)
@@ -29,6 +31,7 @@
 #define CIA1_PRA    (*(volatile uint8_t *)0xDC00)   /* joystick port 2 */
 #define CIA1_PRB    (*(volatile uint8_t *)0xDC01)   /* joystick port 1 */
 #define JOYSWAP     (*(volatile uint8_t *)0xDE0B)
+#define PALFLAG     (*(volatile uint8_t *)0x02A6)   /* set by the KERNAL (CINT) */
 #define JIFFY       (*(volatile uint8_t *)0x00A2)   /* KERNAL clock, 1/60 s */
 
 #define LIST_ROW    3
@@ -46,10 +49,10 @@ extern void run_program(unsigned end, unsigned char flags);
 extern void run_basic(void);
 
 /* messages shared with disk.c */
-const char e_nofit[] = "NO CABE: SOLO $0200-$FFFF";
+const char e_nofit[] = "NO CABE EN RAM";
 const char e_read[]  = "ERROR DE LECTURA";
 const char e_empty[] = "ARCHIVO VACIO";
-static const char m_empty[] = "DIRECTORIO VACIO";
+static const char m_empty[] = "VACIO";
 static const char m_init[]  = "INICIANDO SD...";
 static const char m_load[]  = "CARGANDO...";
 
@@ -102,14 +105,8 @@ static uint8_t get_key(void)
 }
 
 /* ---------------------------------------------------------------- screen */
-static uint8_t scr(char c)              /* ASCII -> screen code */
-{
-    if (c >= 'a' && c <= 'z') return c - 'a' + 1;
-    if (c >= 'A' && c <= 'Z') return c - 'A' + 1;
-    if (c == '@') return 0;
-    if (c >= 32 && c < 64) return c;
-    return '.';
-}
+/* ASCII (8.3 names, texts: no lower case) or PETSCII -> screen code */
+#define scr(c)      ((c) & 0x3F)
 
 static void put(uint8_t row, uint8_t col, const char *s, uint8_t color)
 {
@@ -146,15 +143,19 @@ static uint8_t ext_is(uint8_t i, const char *x)
     return memcmp(ents[i].name + 8, x, 3) == 0;
 }
 
-/* toggles the reverse video of list row 'row' (selection bar) */
-static void invert(uint8_t row)
+/* toggles the reverse video of n characters */
+static void reverse(uint8_t *p, uint8_t n)
 {
-    uint8_t k;
-    uint8_t *p = SCREEN + (uint16_t)(row + LIST_ROW) * 40;
-    for (k = 0; k < 40; ++k) p[k] ^= 0x80;
+    while (n) p[--n] ^= 0x80;
 }
 
-static void draw_entry(uint8_t row, uint8_t i, uint8_t sel)
+/* the same for list row 'row' (selection bar) */
+static void invert(uint8_t row)
+{
+    reverse(SCREEN + (uint16_t)(row + LIST_ROW) * 40, 40);
+}
+
+static void draw_entry(uint8_t i, uint8_t sel)
 {
     char line[41];
     uint8_t k = 0, c = 3;           /* k: last digit of the number, 0 = none */
@@ -187,8 +188,8 @@ static void draw_entry(uint8_t row, uint8_t i, uint8_t sel)
     }
     if (k)
         do { line[k--] = '0' + b % 10; b /= 10; } while (b);
-    put(row + LIST_ROW, 0, line, c);
-    if (sel) invert(row);
+    put(i + LIST_ROW, 0, line, c);
+    if (sel) invert(i);
 }
 
 static void draw_list(uint8_t sel)
@@ -196,7 +197,7 @@ static void draw_list(uint8_t sel)
     uint8_t r;
     clear_rows(LIST_ROW, LIST_ROW + LIST_ROWS - 1);
     for (r = 0; r < nent; ++r)
-        draw_entry(r, r, r == sel);
+        draw_entry(r, r == sel);
 }
 
 /* reads the page at 'top' of the folder (subfolders, then files) or image */
@@ -232,7 +233,7 @@ static const char *load_prg(dirent_t *e, uint16_t *start, uint16_t *end)
 
     if (left < 3) return e_empty;
     while (left) {
-        if (c < 2 || c == FAT_EOC) return "CADENA FAT CORTA";
+        if (c < 2 || c == FAT_EOC) return e_read;
         for (s = 0; s < fat_spc && left; ++s) {
             if (sd_read_sector(fat_clus_lba(c) + s, fat_buf)) return e_read;
             n = left > 512 ? 512 : (uint16_t)left;
@@ -275,9 +276,26 @@ uint8_t svc_load(void)
 }
 
 /* ---------------------------------------------------------------- main */
-static void show_port(void)
+static uint8_t bar;                     /* 0 list, 1 video, 2 joystick port */
+
+static void draw_bar(void)
 {
-    put(0, 27, (JOYSWAP & 1) ? "JOY PUERTO 1" : "JOY PUERTO 2", 7);
+    put(0, 11, PALFLAG ? " VIDEO: PAL  " : " VIDEO: NTSC ", 7);
+    put(0, 26, " JOY PUERTO 2 ", 7);
+    if (JOYSWAP & 1) SCREEN[38] = '1';
+    if (bar) reverse(SCREEN + (bar == 1 ? 11 : 26), bar == 1 ? 13 : 14);
+}
+
+static void video(void)
+{
+    JOYSWAP = 0x80;
+    for (;;) ;                          /* until the reset */
+}
+
+static void port(void)
+{
+    JOYSWAP ^= 1;
+    joy_last = joy_read();              /* the fire may still be held */
 }
 
 static void header(void)
@@ -285,10 +303,10 @@ static void header(void)
     VIC_BORDER = 0;
     VIC_BG = 0;
     clear_rows(0, 24);
-    put(0, 0, "C64 TN9K  -  MICROSD", 13);
-    show_port();
+    put(0, 0, "C64 TN9K", 13);
+    draw_bar();
     put(22, 0, "RETURN/DISPARO CARGA   RUN/STOP BASIC", 12);
-    put(23, 0, "CRSR/JOY MUEVE   J PUERTO", 12);
+    put(23, 0, "ARRIBA: VIDEO Y PUERTO", 12);
 }
 
 static void open_dir(uint32_t clus)
@@ -338,7 +356,7 @@ void main(void)
     }
     err = 0;
     if (efs_pending()) {                /* EasyFlash game saved: to the SD */
-        status("GUARDANDO PARTIDA...");
+        status("GUARDANDO...");
         err = efs_save();
         if (!err) err = "PARTIDA GUARDADA";
     }
@@ -353,7 +371,19 @@ void main(void)
         if (!k) continue;
         old_sel = sel;
         if (k == K_STOP) run_basic();
-        if (k == 'J') { JOYSWAP ^= 1; show_port(); joy_last = joy_read(); continue; }
+        if (k == 'V') video();
+        if (k == 'J') port();
+        else if (bar) {
+            if (k == K_RETURN) { if (bar == 1) video(); port(); }
+            else if (k == K_DOWN) { bar = 0; draw_list(sel); }
+            else if (k != K_UP) bar ^= 3;       /* left / right */
+        } else if (k == K_UP && !sel && !top) {
+            bar = 1;
+            draw_list(255);                     /* no entry selected */
+        } else goto list;
+        draw_bar();
+        continue;
+list:
         if (!nent) continue;
         /* up / down in the page, then to the next / previous page;
          * left / right: page */
@@ -390,16 +420,14 @@ void main(void)
                 err = crt_run(e);           /* returns only on error */
                 e = 0;
             } else if (ext_is(x, "D64") || ext_is(x, "D81")) {
-                uint8_t is81 = ext_is(x, "D81");
-
-                disk_open(e, is81);
+                disk_open(e, ext_is(x, "D81"));
                 in_img = 1;
                 top = sel = 0;
                 load_page();
                 if (nent) {
                     clear_rows(1, 1);
-                    put(1, 0, is81 ? "DISCO .D81" : "DISCO .D64", 5);
-                    status(nent > 1 ? "" : "DISCO SIN PROGRAMAS");
+                    put(1, 0, "DISCO", 5);
+                    status(nent > 1 ? "" : "SIN PROGRAMAS");
                 } else {
                     err = e_read;
                     e = 0;

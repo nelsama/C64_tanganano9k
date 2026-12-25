@@ -1,6 +1,6 @@
 # Commodore 64 en Tang Nano 9K
 
-Commodore 64 PAL (o NTSC, se elige al compilar) para la **Sipeed Tang Nano 9K** (Gowin GW1NR-LV9QN88PC6/I5).
+Commodore 64 PAL y NTSC (se elige desde el menú) para la **Sipeed Tang Nano 9K** (Gowin GW1NR-LV9QN88PC6/I5).
 Tiene salida HDMI con audio y usa la PSRAM integrada como memoria. Las ROMs
 van dentro del bitstream (BSRAM usada como ROM), así que la flash SPI de la
 placa queda libre para otras aplicaciones. Está basado en FPGA64 / C64Nano.
@@ -30,15 +30,15 @@ placa queda libre para otras aplicaciones. Está basado en FPGA64 / C64Nano.
 | EasyFlash | Chips de flash emulados para EAPI: las partidas se guardan en `EFSAVES.DAT` de la SD |
 | REU | 1750 de 512 KB (`src/c64/reu_lite.v`) en el segundo chip de PSRAM: STASH, FETCH, SWAP, VERIFY, autoload, IRQ, disparo por `$FF00`. Activa mientras corre un programa (no en el menú ni con un `.CRT`) |
 
-Uso de la FPGA: 8585 / 8640 de lógica (100 %), 26 / 26 BSRAM (22 de ellas las
-ROMs y el menú), 4320 / 4320 CLS: **llena, no cabe nada más**. Cumple tiempos
-con la opción de colocación 2 de Gowin (el reloj de 31,5 MHz del C64 llega a
-34 MHz). Sin
+Uso de la FPGA: 8572 / 8640 de lógica (100 %), 26 / 26 BSRAM (22 de ellas las
+ROMs y el menú), 4319 / 4320 CLS: **llena, no cabe nada más**. Cumple tiempos
+con la opción de colocación 2 de Gowin (el reloj del C64, 32,4 MHz en NTSC, llega a
+35 MHz). Sin
 emulación del lápiz óptico del VIC. NetSID (`src/sound/netsid`) queda como SID
 alternativo más pequeño (~1200 de lógica menos), no se compila.
 
 Sin disquetera emulada (sí LOAD desde imágenes y puerto IEC para una real),
-casete ni cambio PAL/NTSC en marcha; ver
+ni casete; ver
 [docs/factibilidad.md](docs/factibilidad.md).
 
 ## Qué necesitas
@@ -79,17 +79,10 @@ PNR=1 bash tools/synth.sh c64 9k
 
 La ruta de Gowin se cambia con la variable `GW_SH`.
 
-#### PAL o NTSC
-
-Se elige antes de compilar (por defecto, PAL):
-
-```sh
-bash tools/video_mode.sh ntsc    # o pal
-```
-
-El script cambia `NTSC_I` en `src/board/c64_cfg_pkg.vhd` y los relojes de
-`src/board/tn9k_c64.sdc`. En NTSC el C64 va a 32,4 MHz, un 1 % más lento que
-uno real (32,73 MHz): el PLL no puede dar la frecuencia exacta.
+> **Versión de Gowin:** usa la 1.9.12.03. Con la 1.9.12.04 este diseño
+> pierde sin avisar 4 KB de la ROM del menú (pantalla negra). Con otra
+> versión, comprueba que en `impl/gwsynthesis/c64.vg` el módulo `c64_roms`
+> tenga los bloques `qs[0]` a `qs[17]`.
 
 ### 3. Grabar
 
@@ -116,7 +109,8 @@ nombres 8.3). Si la SD no responde, cualquier tecla reintenta.
 | CRSR arriba / abajo, joystick | Mover |
 | CRSR izquierda / derecha, joystick | Página |
 | RETURN, disparo | Entrar en la carpeta o cargar el archivo |
-| J | Joystick al puerto 1 / puerto 2 (se mantiene hasta apagar) |
+| V, o la barra de arriba | PAL / NTSC (ver abajo) |
+| J, o la barra de arriba | Joystick al puerto 1 / puerto 2 (se mantiene hasta apagar) |
 | RUN/STOP (Esc) | BASIC |
 
 - `.PRG` entre `$0200` y `$FFFF` (lo que va de `$C000` en adelante pasa por la PSRAM y se copia al arrancar); los que cargan en `$0801` se ejecutan con RUN.
@@ -129,6 +123,19 @@ nombres 8.3). Si la SD no responde, cualquier tecla reintenta.
   4 MB, 16 juegos de hasta 4 sectores de 64 KB) y los restaura al cargar el
   juego. Si se apaga sin pasar por el menú, se pierde lo guardado en esa
   sesión. El `.CRT` no se modifica.
+
+### PAL / NTSC
+
+Arranca en PAL. Para cambiar:
+
+- En el menú, joystick arriba desde el primer archivo: sube a la barra.
+  Izquierda / derecha elige vídeo o puerto del joystick, disparo lo cambia.
+- Tecla V en el menú.
+- S2 mantenido y S1: también sirve si el monitor no muestra uno de los modos.
+
+El C64 se reinicia en el otro modo, que se conserva al pulsar S1 pero no al
+cortar la energía. En NTSC va a 32,4 MHz, un 1 % más lento que uno real
+(32,73 MHz): el PLL no puede dar la frecuencia exacta.
 
 ### Teclado por el terminal
 

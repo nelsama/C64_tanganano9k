@@ -19,10 +19,15 @@ entity gw_rpll is
     FBDIV  : integer := 3;
     ODIV   : integer := 8;
     PSDA   : string  := "0000";
-    SDIV   : integer := 2
+    SDIV   : integer := 2;
+    DYN    : string  := "false"        -- "true": dividers from idsel / fbdsel
   );
   port (
     clkin   : in  std_logic;
+    reset   : in  std_logic := '0';
+    -- dynamic dividers: 64 - divider (UG286)
+    idsel   : in  std_logic_vector(5 downto 0) := (others => '0');
+    fbdsel  : in  std_logic_vector(5 downto 0) := (others => '0');
     clkout  : out std_logic;
     clkoutp : out std_logic;
     clkoutd : out std_logic;
@@ -84,9 +89,9 @@ begin
     generic map (
       FCLKIN           => FCLKIN,
       DEVICE           => "GW1NR-9C",
-      DYN_IDIV_SEL     => "false",
+      DYN_IDIV_SEL     => DYN,
       IDIV_SEL         => IDIV,
-      DYN_FBDIV_SEL    => "false",
+      DYN_FBDIV_SEL    => DYN,
       FBDIV_SEL        => FBDIV,
       DYN_ODIV_SEL     => "false",
       ODIV_SEL         => ODIV,
@@ -111,12 +116,12 @@ begin
       CLKOUTP  => clkoutp,
       CLKOUTD  => clkoutd,
       CLKOUTD3 => open,
-      RESET    => gnd,
+      RESET    => reset,
       RESET_P  => gnd,
       CLKIN    => clkin,
       CLKFB    => gnd,
-      FBDSEL   => (others => '0'),
-      IDSEL    => (others => '0'),
+      FBDSEL   => fbdsel,
+      IDSEL    => idsel,
       ODSEL    => (others => '0'),
       PSDA     => (others => '0'),
       DUTYDA   => (others => '0'),

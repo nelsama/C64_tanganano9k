@@ -23,13 +23,16 @@ entity tb_c64 is
   generic (
     IMAGE  : string  := "c64_flash.bin";
     SIM_MS : integer := 50;
+    NTSC   : integer := 0;
     CAP    : string  := "frame.ppm";
     TRACE  : integer := 0
   );
 end entity;
 
 architecture sim of tb_c64 is
-  constant T_PIX : time := 1 sec / CLK32_HZ;     -- 31.5 MHz (PAL), 32.4 (NTSC)
+  constant T_PIX : time := 1 sec / (31500000 + NTSC * 900000);     -- 31.5 MHz (PAL), 32.4 (NTSC)
+  constant HDMI_VACT : integer := P_VACT - NTSC * (P_VACT - N_VACT);
+  constant NTSC_V : std_logic_vector(0 to 1) := "01";
   constant T_MEM : time := T_PIX / 2;
 
   signal memclk, memclk_p, clk32, clk_pix : std_logic := '0';
@@ -94,7 +97,7 @@ begin
   dut : entity work.c64_sys
     port map (
       memclk => memclk, memclk_p => memclk_p, clk32 => clk32, sys_lock => sys_lock,
-      clk_pix => clk_pix,
+      clk_pix => clk_pix, pix_lock => sys_lock, ntsc => NTSC_V(NTSC), vid_req => open,
       btn_s1_n => '1', btn_s2_n => '1', led_n => led_n,
       q0 => open, q1 => open, q2 => open,
       dbg_rgb => rgb, dbg_de => de, dbg_hs => hs, dbg_vs => vs,

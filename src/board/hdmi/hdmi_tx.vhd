@@ -23,21 +23,17 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+use work.c64_cfg_pkg.all;
 
 entity hdmi_tx is
     generic (
         FULL     : boolean := true;
-        H_TOT    : integer := 858;
-        V_TOT    : integer := 525;
-        -- C64 port: format and clock as generics (defaults = the MSX 480p)
-        H_ACT    : integer := 720;        -- active pixels (blanking starts here)
-        V_ACT    : integer := 480;        -- active lines
-        VS_LINE  : integer := 489;        -- first VSYNC line (GCP sent there)
-        VIC      : integer := 2;          -- CEA video code in the AVI InfoFrame
-        CLK_HZ   : integer := 27000000    -- pixel clock: CTS and 48 kHz period
+        H_ACT    : integer := 720         -- active pixels (blanking starts here)
     );
     port (
-        clk     : in  std_logic;                      -- pixel clock (CLK_HZ)
+        clk     : in  std_logic;                      -- 31.5 (PAL) / 32.4 MHz (NTSC)
+        rst_n   : in  std_logic;                      -- pixel clock running
+        ntsc    : in  std_logic;                      -- C64 port: 480p instead of 576p
         h_cnt   : in  unsigned(10 downto 0);   -- C64 port: 11 bits (NTSC 1040)
         v_cnt   : in  unsigned(9 downto 0);
         hs      : in  std_logic;
@@ -109,29 +105,32 @@ architecture rtl of hdmi_tx is
         return r;
     end function;
 
-    -- ACR: CTS = 27000 = $06978, N = 6144 = $01800 (4 subpaquetes iguales)
-    -- (C64 port) CTS = CLK_HZ / 1000 (N = 6144 at 48 kHz: CTS = f * N / 128 / 48000)
-    constant CTS  : integer := CLK_HZ / 1000;
-    constant CT2  : std_logic_vector(7 downto 0) := std_logic_vector(to_unsigned((CTS / 65536) mod 16, 8));
-    constant CT1  : std_logic_vector(7 downto 0) := std_logic_vector(to_unsigned((CTS / 256) mod 256, 8));
-    constant CT0  : std_logic_vector(7 downto 0) := std_logic_vector(to_unsigned(CTS mod 256, 8));
-    constant ACR : b9x32_t := mk_packet(
-        (x"01", x"00", x"00"),
-        (x"00", CT2, CT1, CT0, x"00", x"18", x"00",
-         x"00", CT2, CT1, CT0, x"00", x"18", x"00",
-         x"00", CT2, CT1, CT0, x"00", x"18", x"00",
-         x"00", CT2, CT1, CT0, x"00", x"18", x"00"));
-    -- AVI: RGB, 4:3, VIC 2, rango completo, sin recorte (underscan)
-    --   suma 82+02+0D+12+18+88+02 = 145 -> PB0 = BB
-    --   (C64 port) VIC generic, PB0 = -(82+02+0D+12+18+88+VIC) mod 256
-    constant AVI_CK : std_logic_vector(7 downto 0) :=
-        std_logic_vector(to_unsigned((256 - ((16#82# + 16#02# + 16#0D# + 16#12# + 16#18# + 16#88# + VIC) mod 256)) mod 256, 8));
-    constant AVI : b9x32_t := mk_packet(
-        (x"82", x"02", x"0D"),
-        (AVI_CK, x"12", x"18", x"88", std_logic_vector(to_unsigned(VIC, 8)), x"00", x"00",
-         x"00", x"00", x"00", x"00", x"00", x"00", x"00",
-         x"00", x"00", x"00", x"00", x"00", x"00", x"00",
-         x"00", x"00", x"00", x"00", x"00", x"00", x"00"));
+    -- ACR: N = 6144 at 48 kHz, CTS = pixel clock / 1000 (4 subpaquetes iguales)
+    function mk_acr(cts : integer) return b9x32_t is
+        variable pb : bytes_t(0 to 27) := (others => x"00");
+    begin
+        for k in 0 to 3 loop
+            pb(7*k + 1) := std_logic_vector(to_unsigned(cts / 65536, 8));
+            pb(7*k + 2) := std_logic_vector(to_unsigned((cts / 256) mod 256, 8));
+            pb(7*k + 3) := std_logic_vector(to_unsigned(cts mod 256, 8));
+            pb(7*k + 5) := x"18";
+        end loop;
+        return mk_packet((x"01", x"00", x"00"), pb);
+    end function;
+    -- AVI: RGB, 4:3, rango completo, sin recorte (underscan), codigo CEA vic
+    --   PB0 = -(82+02+0D+12+18+88+vic) mod 256
+    function mk_avi(vic : integer) return b9x32_t is
+        variable pb : bytes_t(0 to 27) := (others => x"00");
+    begin
+        pb(0) := std_logic_vector(to_unsigned(512 - (16#82# + 16#02# + 16#0D# + 16#12# + 16#18# + 16#88# + vic), 9)(7 downto 0));
+        pb(1) := x"12"; pb(2) := x"18"; pb(3) := x"88";
+        pb(4) := std_logic_vector(to_unsigned(vic, 8));
+        return mk_packet((x"82", x"02", x"0D"), pb);
+    end function;
+    constant ACR_P : b9x32_t := mk_acr(31500);
+    constant ACR_N : b9x32_t := mk_acr(32400);
+    constant AVI_P : b9x32_t := mk_avi(17);      -- 720 x 576p50 4:3
+    constant AVI_N : b9x32_t := mk_avi(2);       -- 720 x 480p60 4:3
     -- Audio InfoFrame: 2 canales.  suma 84+01+0A+01 = 90 -> PB0 = 70
     constant AIF : b9x32_t := mk_packet(
         (x"84", x"01", x"0A"),
@@ -157,10 +156,12 @@ architecture rtl of hdmi_tx is
         for i in 0 to 31 loop
             r(i)      := AS0(i);
             r(i)(1)   := AS1(i)(0);      -- la cabecera de AS1, en el bit 1
-            r(32 + i) := ACR(i);
-            r(64 + i) := AVI(i);
+            r(32 + i) := ACR_P(i);
+            r(64 + i) := AVI_P(i);
             r(96 + i) := AIF(i);
             r(128 + i) := GCP(i);
+            r(160 + i) := ACR_N(i);
+            r(192 + i) := AVI_N(i);
         end loop;
         return r;
     end function;
@@ -196,11 +197,10 @@ architecture rtl of hdmi_tx is
     signal m0, m1, m2 : unsigned(2 downto 0) := (others => '0');
 
     -- muestras
-    constant TPER : integer := CLK_HZ / 48000;          -- clocks per sample
-    constant TREM : integer := CLK_HZ mod 48000;        -- fractional part / 48000
+    -- clocks per sample: PAL 656.25 (one longer every four), NTSC 675
     signal tcnt  : unsigned(9 downto 0) := (others => '0');
-    signal tlong : std_logic := '0';
-    signal tacc  : unsigned(16 downto 0) := (others => '0');
+    signal tlast : unsigned(9 downto 0);
+    signal tacc  : unsigned(1 downto 0) := (others => '0');
     signal req   : std_logic := '0';
     signal tick  : std_logic := '0';
     type fifo_t is array (0 to 3) of std_logic_vector(15 downto 0);
@@ -214,7 +214,7 @@ architecture rtl of hdmi_tx is
     signal isl   : std_logic := '0';                          -- dentro de paquetes
     signal pos   : unsigned(6 downto 0) := (others => '0');   -- slot & pixel
     signal npk   : unsigned(1 downto 0) := (others => '0');   -- paquetes de la linea
-    signal stat  : unsigned(2 downto 0) := (others => '0');   -- 0 nada, 1 ACR, 2 AVI, 3 AIF, 4 GCP
+    signal stat  : unsigned(2 downto 0) := (others => '0');   -- 0 nada, 1/5 ACR, 2/6 AVI (PAL/NTSC), 3 AIF, 4 GCP
     signal typ   : unsigned(2 downto 0);                      -- tipo del slot actual
     signal pend  : unsigned(1 downto 0);
     signal endh  : unsigned(1 downto 0) := (others => '0');   -- guarda de salida
@@ -235,22 +235,17 @@ architecture rtl of hdmi_tx is
 
 begin
 
-    -- ---- muestreo a 48 kHz (562 / 563 pixeles) ----
+    -- ---- muestreo a 48 kHz ----
     audio_req <= req;
+    tlast <= to_unsigned(674, 10) when ntsc = '1' else
+             to_unsigned(656, 10) when tacc = 3 else to_unsigned(655, 10);
     process (clk)
     begin
         if rising_edge(clk) then
             tick <= '0';
-            if (tlong = '0' and tcnt = TPER - 1) or (tlong = '1' and tcnt = TPER) then
+            if tcnt = tlast then
                 tcnt <= (others => '0');
-                -- (C64 port) next period one clock longer when the fraction overflows
-                if tacc + TREM >= 48000 then
-                    tacc  <= tacc + TREM - 48000;
-                    tlong <= '1';
-                else
-                    tacc  <= tacc + TREM;
-                    tlong <= '0';
-                end if;
+                tacc <= tacc + 1;
                 req <= not req;
                 tick <= '1';
             else
@@ -275,7 +270,7 @@ begin
     pre  <= '1' when h_cnt >= H_ACT + 8 and h_cnt <= H_ACT + 15 else '0';
     gin  <= '1' when h_cnt = H_ACT + 16 or h_cnt = H_ACT + 17 else '0';
 
-    process (h_cnt, v_cnt, pre, gin, isl, endh, npk)
+    process (h_cnt, v_cnt, pre, gin, isl, endh, npk, ntsc)
     begin
         m0 <= "000";
         if FULL then
@@ -285,10 +280,10 @@ begin
                 m0 <= "010";
             elsif isl = '1' then
                 m0 <= "011";
-            elsif v_cnt < V_ACT - 1 or v_cnt = V_TOT - 1 then
-                if h_cnt >= H_TOT - 10 and h_cnt <= H_TOT - 3 then
+            elsif v_cnt < sel(ntsc, P_VACT - 1, N_VACT - 1, 10) or v_cnt = sel(ntsc, P_VTOT - 1, N_VTOT - 1, 10) then
+                if h_cnt >= sel(ntsc, P_HTOT - 10, N_HTOT - 10, 11) and h_cnt <= sel(ntsc, P_HTOT - 3, N_HTOT - 3, 11) then
                     m0 <= "100";
-                elsif h_cnt = H_TOT - 2 or h_cnt = H_TOT - 1 then
+                elsif h_cnt = sel(ntsc, P_HTOT - 2, N_HTOT - 2, 11) or h_cnt = sel(ntsc, P_HTOT - 1, N_HTOT - 1, 11) then
                     m0 <= "101";
                 end if;
             end if;
@@ -306,15 +301,15 @@ begin
             if h_cnt = H_ACT + 4 then
                 -- decidir los paquetes de esta linea
                 if v_cnt(4 downto 0) = 0 then
-                    stat <= "001";
+                    stat <= ntsc & "01";
                     npk  <= pend + 1;
-                elsif v_cnt = 10 or v_cnt = V_ACT + 10 then
-                    stat <= "010";
+                elsif v_cnt = 10 or v_cnt = 500 then
+                    stat <= ntsc & "10";
                     npk  <= pend + 1;
-                elsif v_cnt = 11 or v_cnt = V_ACT + 11 then
+                elsif v_cnt = 11 or v_cnt = 501 then
                     stat <= "011";
                     npk  <= pend + 1;
-                elsif v_cnt = VS_LINE then       -- justo tras el flanco de VSYNC
+                elsif v_cnt = sel(ntsc, P_VS0, N_VS0, 10) then       -- justo tras el flanco de VSYNC
                     stat <= "100";
                     npk  <= pend + 1;
                 else
@@ -354,6 +349,12 @@ begin
                 cnt <= cnt + 1;
             elsif tick = '0' and pop = '1' then
                 cnt <= cnt - 1;
+            end if;
+            -- a PAL / NTSC switch stops the clock: start with an empty queue
+            if rst_n = '0' then
+                wp  <= (others => '0');
+                rp  <= (others => '0');
+                cnt <= (others => '0');
             end if;
         end if;
     end process;

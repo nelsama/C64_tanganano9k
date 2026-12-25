@@ -776,24 +776,18 @@ pb_o  <= cia2_pbo;
 pa2_o <= cia2_pao(2);
 
 process(clk32)
-variable sum: integer range 0 to 33000000;
+variable sum: integer range 0 to 314999;
 begin
 	if rising_edge(clk32) then
 		if reset = '1' then
 			todclk <= '0';
 			sum := 0;
-		elsif ntscMode = '1' then
-			sum := sum + 120;
-			if sum >= 32400000 then  -- clk32 of the NTSC build (c64_cfg_pkg)
-				sum := sum - 32400000;
-				todclk <= not todclk;
-			end if;
+		-- 50 Hz: 31.5 MHz / 100, 60 Hz: 32.4 MHz / 120 (c64_cfg_pkg)
+		elsif sum = 314999 or (ntscMode = '1' and sum = 269999) then
+			sum := 0;
+			todclk <= not todclk;
 		else
-			sum := sum + 100;
-			if sum >= 31500000 then
-				sum := sum - 31500000;
-				todclk <= not todclk;
-			end if;
+			sum := sum + 1;
 		end if;
 	end if;
 end process;

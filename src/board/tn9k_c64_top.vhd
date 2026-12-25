@@ -3,7 +3,7 @@
 -- Tang Nano 9K (GW1NR-LV9QN88PC6/I5), HDMI output, PSRAM memory, ROMs
 -- loaded from the on-board SPI flash.
 --
--- Clocks (all from the 27 MHz crystal):
+-- Clocks (all from the 27 MHz crystal; PAL, for NTSC see c64_cfg_pkg):
 --   PLL sys : 27 x 7/3 = 63 MHz memclk (VCO 504), CLKOUTP 90 deg for the
 --             PSRAM clock, CLKOUTD / 2 = 31.5 MHz clk32 (C64 core, PAL:
 --             dot clock 7.875 MHz, 0.06 % slow)
@@ -90,20 +90,61 @@ architecture rtl of tn9k_c64_top is
 
   signal memclk, memclk_p, clk32, sys_lock : std_logic;
   signal clk157, clk_pix, hdmi_lock : std_logic;
+  signal sys_pll_lock, hdmi_pll_lock, s1_n : std_logic;
+  -- PAL / NTSC switch (clk27, the only clock that never stops)
+  signal ntsc    : std_logic := '0';
+  signal pll_rst : std_logic := '0';
+  signal deb     : unsigned(16 downto 0) := (others => '0');   -- 4.9 ms
+  signal vid_req : std_logic;
+  signal ask, ask_s, ask_p : std_logic := '0';
+  signal sys_id, sys_fb, pix_id, pix_fb : std_logic_vector(5 downto 0);
   signal q0, q1, q2 : std_logic_vector(9 downto 0);
 begin
+  ---------------------------------------------------------------- PAL / NTSC
+  -- Key V in the menu, or S1 (reset) pressed while S2 is held (also if the
+  -- monitor shows nothing): the other standard. Both PLLs are
+  -- held in reset for 4.9 ms while their dividers change; the loss of lock
+  -- resets everything, as at power-up. S1 alone keeps the standard.
+  s1_n <= btn_s1_n and btn_rst_n;
+  process(clk27)
+  begin
+    if rising_edge(clk27) then
+      ask   <= vid_req or not (s1_n or btn_s2_n);
+      ask_s <= ask;
+      deb  <= deb + 1;
+      if deb = 0 then
+        ask_p   <= ask_s;
+        pll_rst <= '0';
+        if ask_s = '1' and ask_p = '0' then
+          ntsc    <= not ntsc;
+          pll_rst <= '1';
+        end if;
+      end if;
+    end if;
+  end process;
+
+  -- 64 - divider:  PAL 27 x 7/3, 27 x 35/6    NTSC 27 x 12/5, 27 x 6/1
+  sys_id <= std_logic_vector(sel(ntsc, 64 - 3, 64 - 5, 6));
+  sys_fb <= std_logic_vector(sel(ntsc, 64 - 7, 64 - 12, 6));
+  pix_id <= std_logic_vector(sel(ntsc, 64 - 6, 64 - 1, 6));
+  pix_fb <= std_logic_vector(sel(ntsc, 64 - 35, 64 - 6, 6));
+  sys_lock  <= sys_pll_lock and not pll_rst;
+  hdmi_lock <= hdmi_pll_lock and not pll_rst;
+
   ---------------------------------------------------------------- clocks
   u_pll_sys : entity work.gw_rpll
-    generic map (FCLKIN => "27", IDIV => SYS_IDIV, FBDIV => SYS_FBDIV, ODIV => 8,
-                 PSDA => "0100", SDIV => 2)
-    port map (clkin => clk27, clkout => memclk, clkoutp => memclk_p,
-              clkoutd => clk32, lock => sys_lock);
+    generic map (FCLKIN => "27", IDIV => 2, FBDIV => 6, ODIV => 8,
+                 PSDA => "0100", SDIV => 2, DYN => "true")
+    port map (clkin => clk27, reset => pll_rst, idsel => sys_id, fbdsel => sys_fb,
+              clkout => memclk, clkoutp => memclk_p,
+              clkoutd => clk32, lock => sys_pll_lock);
 
   u_pll_hdmi : entity work.gw_rpll
-    generic map (FCLKIN => "27", IDIV => PIX_IDIV, FBDIV => PIX_FBDIV, ODIV => 4,
-                 PSDA => "0000", SDIV => 2)
-    port map (clkin => clk27, clkout => clk157, clkoutp => open,
-              clkoutd => open, lock => hdmi_lock);
+    generic map (FCLKIN => "27", IDIV => 5, FBDIV => 34, ODIV => 4,
+                 PSDA => "0000", SDIV => 2, DYN => "true")
+    port map (clkin => clk27, reset => pll_rst, idsel => pix_id, fbdsel => pix_fb,
+              clkout => clk157, clkoutp => open,
+              clkoutd => open, lock => hdmi_pll_lock);
 
   u_div_pix : CLKDIV
     generic map (DIV_MODE => "5", GSREN => "false")
@@ -112,8 +153,8 @@ begin
   u_sys : entity work.c64_sys
     port map (
       memclk => memclk, memclk_p => memclk_p, clk32 => clk32, sys_lock => sys_lock,
-      clk_pix => clk_pix,
-      btn_s1_n => btn_s1_n and btn_rst_n, btn_s2_n => btn_s2_n, led_n => led_n,
+      clk_pix => clk_pix, pix_lock => hdmi_lock, ntsc => ntsc, vid_req => vid_req,
+      btn_s1_n => s1_n, btn_s2_n => btn_s2_n, led_n => led_n,
       q0 => q0, q1 => q1, q2 => q2,
       dbg_rgb => open, dbg_de => open, dbg_hs => open, dbg_vs => open,
       flash_cs_n => flash_cs_n, flash_clk => flash_clk,

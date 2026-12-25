@@ -10,7 +10,7 @@ export PATH=/c/msys64/ucrt64/bin:$PATH
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 IMG=$(cd "$(dirname "${1:-$ROOT/build/flash/c64_flash.bin}")" && pwd)/$(basename "${1:-c64_flash.bin}")
 SIM_MS=${2:-50}
-OUT="$ROOT/build/sim/c64"; mkdir -p "$OUT"; cd "$OUT"
+OUT="${OUT:-$ROOT/build/sim/c64}"; mkdir -p "$OUT"; cd "$OUT"
 # ROMs: the design reads them from c64_roms_pkg (BSRAM, tools/make_roms.py).
 # FASTBOOT=1 compiles instead a copy with the KERNAL RAM test (RAMTAS, ~2 s)
 # starting at page $9F (LDA #$03 at $FD68 -> LDA #$9E): same detected memory
@@ -29,5 +29,5 @@ FILES=$(cd "$ROOT" && find src -name '*.vhd' ! -path 'src/sound/netsid/*' \
 rm -f work-obj08.cf
 ghdl -i $F "$ROOT/sim/psram_chan_model.vhd" "$ROOT"/sim/stubs/*.vhd "$ROMPKG" $FILES "$ROOT/sim/tb_c64.vhd"
 ghdl -m $F -O2 tb_c64
-ghdl -r $F tb_c64 -gIMAGE="$IMG" -gSIM_MS="$SIM_MS" -gCAP="$OUT/frame.ppm" \
+ghdl -r $F tb_c64 -gIMAGE="$IMG" -gSIM_MS="$SIM_MS" -gNTSC="${NTSC:-0}" -gCAP="$OUT/frame.ppm" \
   -gTRACE="${TRACE:-0}" --ieee-asserts=disable 2>&1 | tee run.log

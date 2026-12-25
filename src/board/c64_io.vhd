@@ -67,6 +67,7 @@ entity c64_io is
     -- menu cartridge
     cart_en    : out std_logic;
     joy_swap   : out std_logic;
+    vid_req    : out std_logic;              -- $DE0B bit 7: other video standard
     disk_mode  : out std_logic;
     -- cartridge start (to c64_cart and the reset logic)
     launch     : out std_logic;
@@ -127,9 +128,11 @@ architecture rtl of c64_io is
   signal rd1, dclr    : std_logic := '0';
   signal rbq         : std_logic_vector(7 downto 0) := (others => '1');
   signal jswap       : std_logic := '0';
+  signal vreq        : std_logic := '0';     -- stays until the reset it causes
   signal dsk         : std_logic := '0';
 begin
   joy_swap  <= jswap;
+  vid_req   <= vreq;
   disk_mode <= dsk;
   dout      <= dout_r;
   cart_en   <= cart;
@@ -174,7 +177,7 @@ begin
             when 5  => csen <= din(0);
             when 8  => cart <= din(0);
             when 9  => ddata <= std_logic_vector(din); dstart <= '1';
-            when 11 => jswap <= din(0);
+            when 11 => jswap <= din(0); vreq <= din(7) and cart;   -- (not from a game)
             when 27 => dsk   <= din(0);
             when 12 => dclr <= '1';
             when 16 => daddr(7 downto 0)   <= din;
@@ -264,6 +267,7 @@ begin
       end if;
       if por = '1' then
         jswap <= '0';
+        vreq  <= '0';
       end if;
     end if;
   end process;

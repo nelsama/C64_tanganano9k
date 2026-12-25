@@ -45,7 +45,10 @@ entity c64_sys is
     memclk_p    : in    std_logic;      -- 63 MHz, 90 degrees
     clk32       : in    std_logic;      -- memclk / 2
     sys_lock    : in    std_logic;
-    clk_pix     : in    std_logic;      -- 31.5 MHz, HDMI PLL
+    clk_pix     : in    std_logic;      -- = clk32, HDMI PLL
+    pix_lock    : in    std_logic;      -- HDMI PLL locked
+    vid_req     : out   std_logic;      -- menu key V: switch PAL / NTSC
+    ntsc        : in    std_logic;      -- 0 PAL, 1 NTSC; changes with the PLLs in reset
     btn_s1_n    : in    std_logic;      -- reset
     btn_s2_n    : in    std_logic;      -- RESTORE
     led_n       : out   std_logic_vector(5 downto 0);
@@ -121,6 +124,7 @@ architecture rtl of c64_sys is
   signal rgb       : std_logic_vector(23 downto 0);
   signal hs, vs, de, vlock : std_logic;
   signal hcnt : unsigned(10 downto 0);
+  signal pix_rn : std_logic_vector(1 downto 0) := "00";
   signal vcnt : unsigned(9 downto 0);
   signal sid_l, sid_r : std_logic_vector(17 downto 0);
   signal a_req     : std_logic;
@@ -229,7 +233,7 @@ begin
 
   ---------------------------------------------------------------- memory
   u_mem : entity work.c64_mem
-    generic map (FREQ => 63000000, LATENCY => 3, ROMS_IN_BSRAM => ROMS_IN_BSRAM)
+    generic map (FREQ => MEMCLK_MAX, LATENCY => 3, ROMS_IN_BSRAM => ROMS_IN_BSRAM)
     port map (
       clk => memclk, clk_p => memclk_p, clk32 => clk32, resetn => mem_rstn,
       ready => mem_ready, overrun => mem_ovr,
@@ -313,7 +317,7 @@ begin
       ramCE => ram_ce, ramWE => ram_we, rom_sel => rom_sel,
       io_cycle => open, ext_cycle => open, refresh => open,
       cia_mode => '0', turbo_mode => "00", turbo_speed => "00",
-      vic_variant => "00", ntscMode => NTSC_SL,
+      vic_variant => "00", ntscMode => ntsc,
       hsync => hblank, vsync => vblank, vic_color => vic_color, pix_ena => pix_ena,
       phi => phi_cpu, phi2_p => open, phi2_n => phi2_n,
       -- 8K cartridge (EXROM low) while the menu is enabled; $DE00 I/O
@@ -429,7 +433,7 @@ begin
       clk => clk32, hard_reset => c64_reset, por => ld_rst, crt_active => crt_act,
       ioe => ioe, phi2_n => phi2_n, we => ram_we, addr => ram_addr(7 downto 0),
       din => ram_dout, dout => io_dout,
-      cart_en => cart_en, joy_swap => joy_swap, disk_mode => dsk_mode,
+      cart_en => cart_en, joy_swap => joy_swap, vid_req => vid_req, disk_mode => dsk_mode,
       launch => launch, crt_type => crt_type, exrom0 => exrom0, game0 => game0,
       d1_wr => io_wr, d1_addr => io_addr, d1_data => io_data,
       d1_rd => io_rd, d1_q => d1_q, d1_qv => d1_qv,
@@ -451,7 +455,7 @@ begin
       dirty => dirty, dirty_clr => dclr);
 
   u_kbd : entity work.uart_c64key
-    generic map (CLK_HZ => CLK32_HZ, BAUD => 115200)
+    generic map (CLK_HZ => UART_HZ, BAUD => 115200)
     port map (clk => clk32, rx => uart_rx,
               key_code => usb_key(5 downto 0), key_on => kbd_stb, key_shift => usb_key(6),
               rx_data => rx_data, rx_valid => rx_valid);
@@ -508,7 +512,7 @@ begin
   u_rep : entity work.uart_report
     generic map (
       TPL => "C64 ST=## FB=## CK=#### A=#### D=## VF=##" & CR & LF,
-      NNIB => 16, CLKS_PER_BIT => CLK32_HZ / 115200, PERIOD_BITS => 25)
+      NNIB => 16, CLKS_PER_BIT => UART_HZ / 115200, PERIOD_BITS => 25)
     port map (
       clk  => clk32,
       snap => st & fl_first & std_logic_vector(fl_sum) & std_logic_vector(cpu_a)
@@ -545,25 +549,33 @@ begin
     end process;
 
     u_echo : entity work.uart_tx
-      generic map (CLKS_PER_BIT => CLK32_HZ / 115200)
+      generic map (CLKS_PER_BIT => UART_HZ / 115200)
       port map (clk => clk32, start => e_start, data => e_data, busy => e_busy,
                 tx => uart_tx);
   end generate;
 
   ---------------------------------------------------------------- video
+  process(clk_pix, pix_lock)
+  begin
+    if pix_lock = '0' then
+      pix_rn <= "00";
+    elsif rising_edge(clk_pix) then
+      pix_rn <= pix_rn(0) & '1';
+    end if;
+  end process;
+
   u_v2h : entity work.vic2hdmi
     port map (
+      ntsc => ntsc,
       clk32 => clk32, pix_ena => pix_ena, color => vic_color,
       hblank => hblank, vblank => vblank,
       clk_pix => clk_pix, hdmi_rgb => rgb, hdmi_hs => hs, hdmi_vs => vs,
       hdmi_de => de, h_cnt => hcnt, v_cnt => vcnt, locked => vlock);
 
   u_tx : entity work.hdmi_tx
-    generic map (FULL => true, H_TOT => HDMI_HTOT, V_TOT => HDMI_VTOT,
-                 H_ACT => 720, V_ACT => HDMI_VACT, VS_LINE => HDMI_VS0, VIC => HDMI_VIC,
-                 CLK_HZ => CLK32_HZ)
+    generic map (FULL => true, H_ACT => 720)
     port map (
-      clk => clk_pix, h_cnt => hcnt, v_cnt => vcnt, hs => hs, vs => vs, de => de,
+      clk => clk_pix, rst_n => pix_rn(1), ntsc => ntsc, h_cnt => hcnt, v_cnt => vcnt, hs => hs, vs => vs, de => de,
       rgb => rgb, audio_req => a_req, audio => a_smp, q0 => q0, q1 => q1, q2 => q2);
 
   dbg_rgb <= rgb;

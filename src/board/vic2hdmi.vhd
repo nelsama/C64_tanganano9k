@@ -31,7 +31,7 @@
 -- V 576 active, 5 fp, 5 sync (581-585), 38 bp. h_cnt / v_cnt go to hdmi_tx
 -- 2 clocks before hs / vs / de / rgb.
 --
--- NTSC (c64_cfg_pkg): 520 dots x 263 lines -> 1040 x 526, 720 x 480 active
+-- NTSC (input ntsc = 1): 520 dots x 263 lines -> 1040 x 526, 720 x 480 active
 -- (HDMI fp 16, sync 62; V fp 9, sync 6). The VIC's vblank is line 12, so
 -- the write side sets wy = 12 there and counts on without wrapping:
 -- VIC lines 0..11 are wy 263..274, and the window (Y0 = 31: 31..270, the
@@ -48,10 +48,12 @@ use work.c64_cfg_pkg.all;
 entity vic2hdmi is
   generic (
     X0     : integer := 12;
-    Y0     : integer := 6 + NTSC_I * 25;
+    Y0     : integer := 6;               -- PAL
+    Y0_N   : integer := 31;              -- NTSC
     H_LOCK : integer := 4
   );
   port (
+    ntsc      : in  std_logic;           -- quasi-static
     -- C64 side
     clk32     : in  std_logic;
     pix_ena   : in  std_logic;
@@ -71,12 +73,13 @@ entity vic2hdmi is
 end entity;
 
 architecture rtl of vic2hdmi is
-  constant H_TOT : integer := HDMI_HTOT;
-  constant V_TOT : integer := HDMI_VTOT;
-  constant VB_LINE : integer := 300 - NTSC_I * 288;    -- wy at vblank: 300 | 12
-  constant WY_LAST : integer := 311 + NTSC_I * 200;    -- wraps to 0 (NTSC: never)
-  constant LOCK_L  : integer := 299 + NTSC_I * (12 + 263 - 1 - 299);
-  constant V_LOCK : integer := 2 * (LOCK_L - Y0);
+  constant WY_LAST : integer := 311;     -- wraps to 0 (NTSC: never reached)
+  signal h_last  : unsigned(10 downto 0);
+  signal v_last  : unsigned(9 downto 0);
+  signal vb_line : unsigned(8 downto 0);  -- wy at vblank
+  signal wx_last : unsigned(9 downto 0);
+  signal v_lock  : unsigned(9 downto 0);
+  signal y0_odd  : std_logic;
 
   type buf_t is array (0 to 1023) of std_logic_vector(3 downto 0);
   signal buf : buf_t;
@@ -121,6 +124,13 @@ architecture rtl of vic2hdmi is
     end case;
   end function;
 begin
+  h_last  <= sel(ntsc, P_HTOT - 1, N_HTOT - 1, 11);
+  v_last  <= sel(ntsc, P_VTOT - 1, N_VTOT - 1, 10);
+  vb_line <= sel(ntsc, 300, 12, 9);
+  wx_last <= sel(ntsc, 503, 519, 10);
+  v_lock  <= sel(ntsc, 2 * (299 - Y0), 2 * (274 - Y0_N), 10);
+  y0_odd  <= sel(ntsc, Y0 mod 2, Y0_N mod 2, 1)(0);
+
   ---------------------------------------------------------------- clk32
   process(clk32)
   begin
@@ -132,7 +142,7 @@ begin
           wx <= to_unsigned(397, 10);      -- this dot is 396
           if vblank = '1' then
             if vb_seen = '0' then
-              wy <= to_unsigned(VB_LINE, 9);
+              wy <= vb_line;
               fsync <= not fsync;
             else
               wy <= wy + 1;
@@ -146,7 +156,7 @@ begin
               wy <= wy + 1;
             end if;
           end if;
-        elsif wx = C64_DOTS - 1 then
+        elsif wx = wx_last then
           wx <= (others => '0');
         else
           wx <= wx + 1;
@@ -157,9 +167,9 @@ begin
 
   ---------------------------------------------------------------- clk_pix
   -- line L = Y0 + vc/2 (mod 312, even, so its parity is that of Y0 + vc/2)
-  raddr <= (to_unsigned(Y0, 1)(0) xor vc(1)) & (to_unsigned(X0, 9) + hc(9 downto 1));
+  raddr <= (y0_odd xor vc(1)) & (to_unsigned(X0, 9) + hc(9 downto 1));
 
-  in_lock <= vc = V_LOCK and hc >= H_LOCK - 1 and hc <= H_LOCK + 1;
+  in_lock <= vc = v_lock and hc >= H_LOCK - 1 and hc <= H_LOCK + 1;
 
   process(clk_pix)
   begin
@@ -175,13 +185,13 @@ begin
         else
           lck <= '0';
           hc  <= to_unsigned(H_LOCK + 1, 11);
-          vc  <= to_unsigned(V_LOCK, 10);
+          vc  <= v_lock;
         end if;
       end if;
       if not (fs_s(2) /= fs_s(1) and not in_lock) then
-        if hc = H_TOT - 1 then
+        if hc = h_last then
           hc <= (others => '0');
-          if vc = V_TOT - 1 then
+          if vc = v_last then
             vc <= (others => '0');
           else
             vc <= vc + 1;
@@ -194,15 +204,15 @@ begin
       -- pipeline: buffer read (1) and palette (2), syncs delayed to match
       rdat <= buf(to_integer(raddr));
       de0  <= '0';
-      if hc < 720 and vc < HDMI_VACT then
+      if hc < 720 and vc < sel(ntsc, P_VACT, N_VACT, 10) then
         de0 <= '1';
       end if;
       hs0 <= '1';
-      if hc >= HDMI_HS0 and hc < HDMI_HS1 then
+      if hc >= sel(ntsc, P_HS0, N_HS0, 11) and hc < sel(ntsc, P_HS1, N_HS1, 11) then
         hs0 <= '0';
       end if;
       vs0 <= '1';
-      if vc >= HDMI_VS0 and vc < HDMI_VS1 then
+      if vc >= sel(ntsc, P_VS0, N_VS0, 10) and vc < sel(ntsc, P_VS1, N_VS1, 10) then
         vs0 <= '0';
       end if;
       de1 <= de0; hs1 <= hs0; vs1 <= vs0;
