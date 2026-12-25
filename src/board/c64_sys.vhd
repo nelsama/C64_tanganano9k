@@ -207,6 +207,7 @@ architecture rtl of c64_sys is
   -- terminal echo
   signal rx_data   : std_logic_vector(7 downto 0);
   signal rx_valid  : std_logic;
+  signal echo_off  : std_logic;
   signal e_start, e_busy, e_lf : std_logic := '0';
   signal e_data    : std_logic_vector(7 downto 0) := (others => '0');
 begin
@@ -439,7 +440,8 @@ begin
       d1_rd => io_rd, d1_q => d1_q, d1_qv => d1_qv,
       dirty => dirty, dirty_clr => dclr,
       sd_sck => sd_sck, sd_mosi => sd_mosi, sd_cs_n => sd_cs_n, sd_miso => sd_miso,
-      dbg_start => io_dstart, dbg_data => io_ddata, dbg_busy => dbg_busy);
+      dbg_start => io_dstart, dbg_data => io_ddata,
+      rx_data => rx_data, rx_valid => rx_valid, echo_off => echo_off, dbg_busy => dbg_busy);
 
   u_cart : entity work.c64_cart
     port map (
@@ -533,7 +535,7 @@ begin
         if io_dstart = '1' then
           e_data  <= io_ddata;
           e_start <= '1';
-        elsif rx_valid = '1' then
+        elsif rx_valid = '1' and echo_off = '0' then
           e_data  <= rx_data;
           e_start <= '1';
           e_lf    <= '0';

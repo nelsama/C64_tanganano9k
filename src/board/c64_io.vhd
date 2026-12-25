@@ -14,7 +14,11 @@
 --                        GAME low). 1 after a hard reset; the menu writes 0
 --                        before running a PRG.
 --   $DE09  DEBUG    (W)  byte to the debug UART (115200 8N1)
---                   (R)  bit 0 = 1 while the UART is sending
+--                   (R)  bit 0 = 1 while the UART is sending, bit 7 = 1: a
+--                        received byte waits in $DE0E
+--   $DE0E  UARTRX   (R)  last byte received, clears bit 7 of $DE09. One byte
+--                        only: read it within 87 us. The first read turns the
+--                        terminal echo off until the next reset.
 --   $DE0A  ID       (R)  $64 ('d'): this hardware is present
 --   $DE0B  JOYSWAP  (RW) bit 0 = 1: the joystick goes to port 1 instead of
 --                        port 2. Kept over S1 and cartridge resets, cleared
@@ -92,6 +96,9 @@ entity c64_io is
     -- debug UART
     dbg_start  : out std_logic;
     dbg_data   : out std_logic_vector(7 downto 0);
+    rx_data    : in  std_logic_vector(7 downto 0);
+    rx_valid   : in  std_logic;              -- one clk pulse
+    echo_off   : out std_logic;
     dbg_busy   : in  std_logic
   );
 end entity;
@@ -128,11 +135,13 @@ architecture rtl of c64_io is
   signal rd1, dclr    : std_logic := '0';
   signal rbq         : std_logic_vector(7 downto 0) := (others => '1');
   signal jswap       : std_logic := '0';
+  signal rxf, srv    : std_logic := '0';     -- UART byte waiting; $DE0E in use
   signal vreq        : std_logic := '0';     -- stays until the reset it causes
   signal dsk         : std_logic := '0';
 begin
   joy_swap  <= jswap;
   vid_req   <= vreq;
+  echo_off  <= srv;
   disk_mode <= dsk;
   dout      <= dout_r;
   cart_en   <= cart;
@@ -206,7 +215,8 @@ begin
             when 4  => dout_r <= "0000" & unsigned(ssm);
             when 5  => dout_r <= "0000000" & csen;
             when 8  => dout_r <= "0000000" & cart;
-            when 9  => dout_r <= "0000000" & dbg_busy;
+            when 9  => dout_r <= rxf & "000000" & dbg_busy;
+            when 14 => dout_r <= unsigned(rx_data); rxf <= '0'; srv <= '1';
             when 10 => dout_r <= x"64";
             when 11 => dout_r <= "0000000" & jswap;
             when 12 => dout_r <= unsigned(dirty(7 downto 0));
@@ -217,6 +227,10 @@ begin
             when others => dout_r <= x"FF";
           end case;
         end if;
+      end if;
+
+      if rx_valid = '1' then
+        rxf <= '1';
       end if;
 
       -- SPI engine (mode 0): 16 SCK edges per byte, sample MISO on rising
@@ -264,6 +278,7 @@ begin
       if hard_reset = '1' then
         busy <= '0'; sck <= '0'; rrdy <= '0'; fast <= '0'; burst <= '0';
         ssm <= (others => '0'); csen <= '0'; cart <= '1'; dsk <= '0';
+        srv <= '0';
       end if;
       if por = '1' then
         jswap <= '0';
