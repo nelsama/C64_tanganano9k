@@ -1,6 +1,6 @@
 # Commodore 64 en Tang Nano 9K
 
-Commodore 64 PAL para la **Sipeed Tang Nano 9K** (Gowin GW1NR-LV9QN88PC6/I5).
+Commodore 64 PAL (o NTSC, se elige al compilar) para la **Sipeed Tang Nano 9K** (Gowin GW1NR-LV9QN88PC6/I5).
 Tiene salida HDMI con audio y usa la PSRAM integrada como memoria. Las ROMs
 van dentro del bitstream (BSRAM usada como ROM), así que la flash SPI de la
 placa queda libre para otras aplicaciones. Está basado en FPGA64 / C64Nano.
@@ -18,7 +18,7 @@ placa queda libre para otras aplicaciones. Está basado en FPGA64 / C64Nano.
 | Bloque | Implementación |
 |---|---|
 | CPU | 6510: `cpu65xx_fast` de Peter Wendrich (FPGA64) con puerto de E/S $00/$01 |
-| Vídeo | VIC-II 6569 (PAL) de FPGA64/C64Nano; HDMI 720x576 a 50 Hz, 2 píxeles por dot |
+| Vídeo | VIC-II de FPGA64/C64Nano: 6569 (PAL, HDMI 720x576 a 50 Hz) o 6567R8 (NTSC, HDMI 720x480 a 59,2 Hz); 2 píxeles por dot |
 | Sonido | SID 6581 de C64Nano/MiSTer, con filtros; por HDMI (48 kHz) y PWM |
 | E/S | 2 x CIA 6526 de C64Nano |
 | Memoria | PSRAM integrada: 64 KB de RAM. ROMs (20 KB) en BSRAM dentro del bitstream |
@@ -38,12 +38,12 @@ emulación del lápiz óptico del VIC. NetSID (`src/sound/netsid`) queda como SI
 alternativo más pequeño (~1200 de lógica menos), no se compila.
 
 Sin disquetera emulada (sí LOAD desde imágenes y puerto IEC para una real),
-casete ni NTSC; ver
+casete ni cambio PAL/NTSC en marcha; ver
 [docs/factibilidad.md](docs/factibilidad.md).
 
 ## Qué necesitas
 
-- Tang Nano 9K y un monitor HDMI que acepte 576p a 50 Hz.
+- Tang Nano 9K y un monitor HDMI que acepte 576p a 50 Hz (PAL) o 480p a 60 Hz (NTSC).
 - Gowin EDA (probado con 1.9.12.03), Git Bash y Python 3.
 - ROMs del C64: BASIC `901226-01`, KERNAL `901227-03` y CHARGEN `901225-01`.
 - Para simular, GHDL de msys2 (ucrt64).
@@ -78,6 +78,18 @@ PNR=1 bash tools/synth.sh c64 9k
 ```
 
 La ruta de Gowin se cambia con la variable `GW_SH`.
+
+#### PAL o NTSC
+
+Se elige antes de compilar (por defecto, PAL):
+
+```sh
+bash tools/video_mode.sh ntsc    # o pal
+```
+
+El script cambia `NTSC_I` en `src/board/c64_cfg_pkg.vhd` y los relojes de
+`src/board/tn9k_c64.sdc`. En NTSC el C64 va a 32,4 MHz, un 1 % más lento que
+uno real (32,73 MHz): el PLL no puede dar la frecuencia exacta.
 
 ### 3. Grabar
 

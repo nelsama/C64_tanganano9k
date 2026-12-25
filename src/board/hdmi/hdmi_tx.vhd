@@ -38,7 +38,7 @@ entity hdmi_tx is
     );
     port (
         clk     : in  std_logic;                      -- pixel clock (CLK_HZ)
-        h_cnt   : in  unsigned(9 downto 0);
+        h_cnt   : in  unsigned(10 downto 0);   -- C64 port: 11 bits (NTSC 1040)
         v_cnt   : in  unsigned(9 downto 0);
         hs      : in  std_logic;
         vs      : in  std_logic;

@@ -26,6 +26,7 @@ library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 use work.c64_menu_pkg.all;
+use work.c64_cfg_pkg.all;
 
 entity c64_sys is
   generic (
@@ -119,7 +120,8 @@ architecture rtl of c64_sys is
   signal pix_ena, hblank, vblank : std_logic;
   signal rgb       : std_logic_vector(23 downto 0);
   signal hs, vs, de, vlock : std_logic;
-  signal hcnt, vcnt : unsigned(9 downto 0);
+  signal hcnt : unsigned(10 downto 0);
+  signal vcnt : unsigned(9 downto 0);
   signal sid_l, sid_r : std_logic_vector(17 downto 0);
   signal a_req     : std_logic;
   signal a_req_s   : std_logic_vector(2 downto 0) := (others => '0');
@@ -311,7 +313,7 @@ begin
       ramCE => ram_ce, ramWE => ram_we, rom_sel => rom_sel,
       io_cycle => open, ext_cycle => open, refresh => open,
       cia_mode => '0', turbo_mode => "00", turbo_speed => "00",
-      vic_variant => "00", ntscMode => '0',
+      vic_variant => "00", ntscMode => NTSC_SL,
       hsync => hblank, vsync => vblank, vic_color => vic_color, pix_ena => pix_ena,
       phi => phi_cpu, phi2_p => open, phi2_n => phi2_n,
       -- 8K cartridge (EXROM low) while the menu is enabled; $DE00 I/O
@@ -449,7 +451,7 @@ begin
       dirty => dirty, dirty_clr => dclr);
 
   u_kbd : entity work.uart_c64key
-    generic map (CLK_HZ => 31500000, BAUD => 115200)
+    generic map (CLK_HZ => CLK32_HZ, BAUD => 115200)
     port map (clk => clk32, rx => uart_rx,
               key_code => usb_key(5 downto 0), key_on => kbd_stb, key_shift => usb_key(6),
               rx_data => rx_data, rx_valid => rx_valid);
@@ -506,7 +508,7 @@ begin
   u_rep : entity work.uart_report
     generic map (
       TPL => "C64 ST=## FB=## CK=#### A=#### D=## VF=##" & CR & LF,
-      NNIB => 16, CLKS_PER_BIT => 273, PERIOD_BITS => 25)
+      NNIB => 16, CLKS_PER_BIT => CLK32_HZ / 115200, PERIOD_BITS => 25)
     port map (
       clk  => clk32,
       snap => st & fl_first & std_logic_vector(fl_sum) & std_logic_vector(cpu_a)
@@ -543,7 +545,7 @@ begin
     end process;
 
     u_echo : entity work.uart_tx
-      generic map (CLKS_PER_BIT => 273)
+      generic map (CLKS_PER_BIT => CLK32_HZ / 115200)
       port map (clk => clk32, start => e_start, data => e_data, busy => e_busy,
                 tx => uart_tx);
   end generate;
@@ -557,9 +559,9 @@ begin
       hdmi_de => de, h_cnt => hcnt, v_cnt => vcnt, locked => vlock);
 
   u_tx : entity work.hdmi_tx
-    generic map (FULL => true, H_TOT => 1008, V_TOT => 624,
-                 H_ACT => 720, V_ACT => 576, VS_LINE => 581, VIC => 17,
-                 CLK_HZ => 31500000)
+    generic map (FULL => true, H_TOT => HDMI_HTOT, V_TOT => HDMI_VTOT,
+                 H_ACT => 720, V_ACT => HDMI_VACT, VS_LINE => HDMI_VS0, VIC => HDMI_VIC,
+                 CLK_HZ => CLK32_HZ)
     port map (
       clk => clk_pix, h_cnt => hcnt, v_cnt => vcnt, hs => hs, vs => vs, de => de,
       rgb => rgb, audio_req => a_req, audio => a_smp, q0 => q0, q1 => q1, q2 => q2);

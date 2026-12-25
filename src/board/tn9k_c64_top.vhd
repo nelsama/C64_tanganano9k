@@ -25,6 +25,7 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+use work.c64_cfg_pkg.all;
 
 entity tn9k_c64_top is
   port (
@@ -93,13 +94,13 @@ architecture rtl of tn9k_c64_top is
 begin
   ---------------------------------------------------------------- clocks
   u_pll_sys : entity work.gw_rpll
-    generic map (FCLKIN => "27", IDIV => 2, FBDIV => 6, ODIV => 8,
+    generic map (FCLKIN => "27", IDIV => SYS_IDIV, FBDIV => SYS_FBDIV, ODIV => 8,
                  PSDA => "0100", SDIV => 2)
     port map (clkin => clk27, clkout => memclk, clkoutp => memclk_p,
               clkoutd => clk32, lock => sys_lock);
 
   u_pll_hdmi : entity work.gw_rpll
-    generic map (FCLKIN => "27", IDIV => 5, FBDIV => 34, ODIV => 4,
+    generic map (FCLKIN => "27", IDIV => PIX_IDIV, FBDIV => PIX_FBDIV, ODIV => 4,
                  PSDA => "0000", SDIV => 2)
     port map (clkin => clk27, clkout => clk157, clkoutp => open,
               clkoutd => open, lock => hdmi_lock);

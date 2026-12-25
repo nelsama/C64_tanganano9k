@@ -7,7 +7,7 @@
 -- Generics:
 --   IMAGE   flash image (tools/make_flash.py), at flash address 0
 --   SIM_MS  simulated time in ms
---   CAP     file for the last full HDMI frame (PPM, 720 x 576)
+--   CAP     file for the last full HDMI frame (PPM, 720 x 576 or 480)
 --
 -- Every 10 ms it prints the boot state and the C64 screen ($0400, 40 x 25
 -- screen codes shown as ASCII) read from the PSRAM model.
@@ -17,6 +17,7 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 use std.textio.all;
 use work.psram_sim_pkg.all;
+use work.c64_cfg_pkg.all;
 
 entity tb_c64 is
   generic (
@@ -28,8 +29,8 @@ entity tb_c64 is
 end entity;
 
 architecture sim of tb_c64 is
-  constant T_MEM : time := 15873 ps;          -- 63 MHz
-  constant T_PIX : time := 31746 ps;          -- 31.5 MHz
+  constant T_PIX : time := 1 sec / CLK32_HZ;     -- 31.5 MHz (PAL), 32.4 (NTSC)
+  constant T_MEM : time := T_PIX / 2;
 
   signal memclk, memclk_p, clk32, clk_pix : std_logic := '0';
   signal sys_lock : std_logic := '0';
@@ -304,9 +305,9 @@ begin
     wait;
   end process;
 
-  -- last full HDMI frame -> PPM (P6, 720 x 576), rewritten every frame
+  -- last full HDMI frame -> PPM (P6, 720 x HDMI_VACT), rewritten every frame
   process(clk_pix)
-    type frame_t is array (0 to 720 * 576 - 1) of std_logic_vector(23 downto 0);
+    type frame_t is array (0 to 720 * HDMI_VACT - 1) of std_logic_vector(23 downto 0);
     variable fr : frame_t;
     variable idx : integer := -1;
     variable vs_d : std_logic := '1';
@@ -314,11 +315,11 @@ begin
     file f : char_file_t;
     variable st : file_open_status;
     variable nfr : integer := 0;
-    variable hdr : string(1 to 15) := "P6 720 576 255" & LF;
+    variable hdr : string(1 to 15) := "P6 720 " & integer'image(HDMI_VACT) & " 255" & LF;
   begin
     if rising_edge(clk_pix) then
       if vs = '0' and vs_d = '1' then          -- VSYNC starts: frame done
-        if idx = 720 * 576 then
+        if idx = 720 * HDMI_VACT then
           nfr := nfr + 1;
           file_open(st, f, CAP, write_mode);
           for i in hdr'range loop write(f, hdr(i)); end loop;
@@ -330,7 +331,7 @@ begin
           file_close(f);
         end if;
         idx := 0;
-      elsif de = '1' and idx >= 0 and idx < 720 * 576 then
+      elsif de = '1' and idx >= 0 and idx < 720 * HDMI_VACT then
         fr(idx) := rgb;
         idx := idx + 1;
       end if;

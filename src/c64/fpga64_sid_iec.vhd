@@ -784,8 +784,8 @@ begin
 			sum := 0;
 		elsif ntscMode = '1' then
 			sum := sum + 120;
-			if sum >= 32940000 then  -- adjusted to GW2A PLL capabilities
-				sum := sum - 32940000;
+			if sum >= 32400000 then  -- clk32 of the NTSC build (c64_cfg_pkg)
+				sum := sum - 32400000;
 				todclk <= not todclk;
 			end if;
 		else
