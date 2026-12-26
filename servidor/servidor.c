@@ -17,12 +17,13 @@
  *   'P'  replies 5A 02 (go on), takes 512 bytes + CRC-16, stores them at
  *        address a ($4000-$BE00, multiple of 256) and replies 5A status: a
  *        new version of this program
+ *   'S'  as 'P', but the 512 bytes are a message for the screen (msg_t)
  *   'X'  n pages from $4000 to $0800 and starts them
  */
 #include <stdint.h>
 #include "lib/sdcard.h"
 
-#define VERSION   2
+#define VERSION   3
 #define SPI_CTRL  (*(volatile uint8_t *)0xDE03)
 #define HW_ID     (*(volatile uint8_t *)0xDE0A)
 #define SCREEN    ((uint8_t *)0x0400)
@@ -46,6 +47,32 @@ uint8_t sd_read_begin(uint32_t sector);
 void spi_deselect(void);
 uint8_t __fastcall__ spi_transfer(uint8_t b);
 
+/* 'S': what the PC is doing. During a transfer the sectors are counted here,
+ * so the bar moves without more messages */
+typedef struct {
+    uint8_t  kind;                          /* M_xxx */
+    uint8_t  color;
+    uint32_t sectors;                       /* M_BEGIN: total */
+    char     kb[6];                         /* total KB, screen codes */
+    uint8_t  pad[4];
+    char     action[32], name[32];          /* screen codes, spaces */
+} msg_t;
+#define MSG       ((msg_t *)BUF)
+#define M_INFO    0                         /* no bar */
+#define M_BEGIN   1                         /* new bar, start counting */
+#define M_RECV    2                         /* file received */
+#define M_SENT    3                         /* file sent */
+#define M_KEEP    4                         /* text only, the bar stays */
+
+#define BAR       (SCREEN + 12 * 40 + 5)
+#define BAR_LEN   30
+#define KB        (SCREEN + 14 * 40 + 9)    /* last digit of the KB so far */
+static uint8_t  active, odd, eighth, idle;
+static uint8_t *cell;
+static uint32_t total, acc;
+/* screen codes of a cell filled 1/8 to 8/8 from the left */
+static const uint8_t part[8] = {0x65, 0x74, 0x75, 0x61, 0xF6, 0xE7, 0xEA, 0xA0};
+
 static void text(uint8_t row, uint8_t col, const char *s, uint8_t color)
 {
     uint16_t p = row * 40 + col;
@@ -55,13 +82,82 @@ static void text(uint8_t row, uint8_t col, const char *s, uint8_t color)
     }
 }
 
+static void line(uint8_t row, uint8_t ch, uint8_t color)
+{
+    uint8_t i;
+    uint8_t *s = SCREEN + row * 40;
+    uint8_t *c = COLOR + row * 40;
+    for (i = 0; i < 40; ++i) { s[i] = ch; c[i] = color; }
+}
+
+/* one more number on the screen, p = its last digit */
+static void count(uint8_t *p)
+{
+    while (*p == '9') *p-- = '0';
+    *p = *p == ' ' ? '1' : *p + 1;
+}
+
+static void put32(uint8_t row, const char *s, uint8_t color)
+{
+    uint8_t i;
+    uint16_t p = row * 40 + 4;
+    for (i = 0; i < 32; ++i, ++p) {
+        SCREEN[p] = s[i];
+        COLOR[p] = color;
+    }
+}
+
+static void message(void)
+{
+    uint8_t k = MSG->kind;
+
+    put32(8, MSG->action, MSG->color);
+    put32(10, MSG->name, 1);
+    active = 0;
+    if (k == M_INFO || k == M_BEGIN) {
+        line(12, 32, 5);
+        line(14, 32, 15);
+    }
+    if (k == M_BEGIN) {
+        uint8_t i;
+        for (i = 0; i < BAR_LEN; ++i) {
+            BAR[i] = 0x64;                  /* low line: the empty bar */
+            BAR[i + (0xD800 - 0x0400)] = 13;
+        }
+        KB[0] = '0';
+        text(14, 11, "DE", 15);
+        for (i = 0; i < 6; ++i) KB[5 + i] = MSG->kb[i];
+        text(14, 21, "KB", 15);
+        total = MSG->sectors;
+        acc = 0; odd = 0; eighth = 0;
+        cell = BAR;
+        active = total != 0;
+    }
+    if (k == M_RECV) count(SCREEN + 18 * 40 + 17);
+    if (k == M_SENT) count(SCREEN + 18 * 40 + 34);
+}
+
+/* a sector of the file went by */
+static void advance(void)
+{
+    if (!active) return;
+    if (odd ^= 1) count(KB);
+    acc += BAR_LEN * 8;
+    while (acc >= total) {
+        acc -= total;
+        if (cell == BAR + BAR_LEN) { active = 0; return; }
+        *cell = part[eighth];
+        if (++eighth == 8) { eighth = 0; ++cell; }
+    }
+}
+
 static uint8_t start_card(void)
 {
     uint8_t r;
     SPI_CTRL = 0;                           /* slow clock */
     r = sd_init();
     SPI_CTRL = 1;
-    text(14, 4, r ? "TARJETA: NO RESPONDE" : "TARJETA: LISTA      ", r ? 10 : 13);
+    text(3, 4, r ? "TARJETA: NO RESPONDE" : "TARJETA: LISTA      ", r ? 10 : 13);
     return r;
 }
 
@@ -75,6 +171,7 @@ static void read_sectors(void)
             tx(0x5A); tx(1);
             return;
         }
+        advance();                          /* not after: the PC may talk */
         tx(0x5A); tx(0);
         tx_sector();
         spi_deselect();
@@ -100,6 +197,7 @@ static void write_sectors(void)
                 spi_transfer(0xFF);
             }
         }
+        if (!r) advance();                  /* before the PC goes on */
         tx(0x5A); tx(r);
         if (r) return;
     }
@@ -114,23 +212,41 @@ void main(void)
     VMEM = 0x15;                            /* capitals */
     BORDER = 6; BG = 6;
     for (i = 0; i < 1000; ++i) SCREEN[i] = 32;
-    text(2, 4, "SERVIDOR DE ARCHIVOS", 1);
-    text(3, 4, "--------------------", 14);
-    text(6, 4, "EN EL PC EJECUTA:", 15);
-    text(8, 6, "PYTHON TOOLS/C64SD.PY", 7);
-    text(11, 4, "S1 PARA SALIR.", 15);
+    line(0, 0xA0, 14);
+    text(0, 10, "SERVIDOR DE ARCHIVOS", 14);
+    for (i = 10; i < 30; ++i) SCREEN[i] |= 0x80;
+    line(6, 0x40, 14);
+    line(16, 0x40, 14);
+    text(4, 4, "PC:      ESPERANDO", 15);
+    text(8, 4, "ABRE LA VENTANA EN EL PC", 7);
+    text(9, 4, "Y PRESIONA CONECTAR", 7);
+    text(18, 4, "RECIBIDOS:   0", 15);
+    text(18, 22, "ENVIADOS:   0", 15);
+    text(22, 4, "S1: VOLVER AL MENU", 12);
     if (HW_ID != 0x64) {
-        text(14, 4, "ESTE C64 NO TIENE EL HARDWARE", 10);
+        text(12, 4, "ESTE C64 NO TIENE EL HARDWARE", 10);
         for (;;) ;
     }
     start_card();
 
     for (;;) {
-        if (rx_request()) continue;
+        r = rx_request();
+        if (r) {
+            if (r == 2 && active && ++idle == 6) {      /* ~6 s of silence */
+                active = 0;
+                text(8, 4, "EL PC DEJO DE RESPONDER         ", 10);
+            }
+            continue;
+        }
+        idle = 0;
         BORDER = 14;
         switch (rq[0]) {
         case 0x49:
             r = start_card();
+            active = 0;
+            line(8, 32, 1); line(9, 32, 1); line(10, 32, 1);
+            line(12, 32, 1); line(14, 32, 1);
+            text(4, 13, "CONECTADO", 13);
             tx(0x5A); tx(r);
             tx(0x53); tx(0x56); tx(VERSION); tx(sd_get_type());
             break;
@@ -145,6 +261,12 @@ void main(void)
             if (rq[2] || r < 0x40 || r > 0xBE) break;
             tx(0x5A); tx(2);
             r = rx_data((uint8_t *)(r << 8));
+            tx(0x5A); tx(r);
+            break;
+        case 0x53:
+            tx(0x5A); tx(2);
+            r = rx_data(BUF);
+            if (!r) message();
             tx(0x5A); tx(r);
             break;
         case 0x58:

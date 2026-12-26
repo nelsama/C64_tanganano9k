@@ -91,7 +91,8 @@ _rq:    .res 8
 @ok:    rts
 .endproc
 
-; uint8_t rx_request(void) : waits for $A5 and takes the 8 bytes after it
+; uint8_t rx_request(void) : waits for $A5 and takes the 8 bytes after it.
+; 0 = ok, 1 = damaged, 2 = nothing arrived in ~1 s
 .proc _rx_request
         lda     #<(_rq - 248)
         sta     ptr1
@@ -100,8 +101,19 @@ _rq:    .res 8
         ldy     #1
         sty     tmp1
         ldy     #248
+        lda     #0
+        sta     tmo
+        sta     tmo+1
 @sync:  lda     UART
-        bpl     @sync
+        bmi     @got
+        inc     tmo
+        bne     @sync
+        inc     tmo+1
+        bne     @sync
+        lda     #2
+        ldx     #0
+        rts
+@got:
         lda     UART_RX
         cmp     #$A5
         bne     @sync

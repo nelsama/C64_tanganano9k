@@ -168,6 +168,12 @@ python -m pip install pyserial
 python tools/c64sd.py COM3          # ls, cd, get, put, undo, pwd, exit
 ```
 
+Con ventana: `python tools/c64sd_gui.py`, o doble clic en `Tarjeta SD del C64.bat`.
+El PC queda a la izquierda y la SD a la derecha, con botones para copiar,
+cancelar y deshacer. El C64 muestra en pantalla lo que está haciendo, con el
+nombre del archivo y una barra de avance. Si el servidor de la SD es antiguo, el
+PC envía el nuevo por el cable (dura hasta S1).
+
 El C64 solo entrega sectores; las carpetas FAT16/FAT32 y los nombres largos los
 interpreta el PC. Cada sector se comprueba con la CRC de la propia tarjeta. S1
 sale del servidor. Al subir no se reemplaza ningún archivo, y `undo` deshace la

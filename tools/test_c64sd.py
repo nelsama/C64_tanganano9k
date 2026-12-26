@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import c64sd
 from c64sd import crc16, Link, Fat, Shell, Error
 
-PRG = open(os.path.join(os.path.dirname(__file__), "../build/servidor/SERVIDOR.PRG"), "rb").read()
+PRG = open(c64sd.PRG, "rb").read()
 BYTE = 85                       # ciclos por byte del UART (PAL, el peor caso)
 
 
@@ -313,6 +313,14 @@ def put_tests(kind):
     fat.write_file(sh.walk("/juegos")[-1], "OTRO MAS.BIN", b"1"); fat.undo_dir = os.path.join(tmp, "u")
     try: fat.undo(); check(False, "no deshace si hubo cambios despues")
     except Error as e: check("segur" in str(e), "no deshace si hubo cambios despues")
+    def screen(row): return "".join(chr(b & 63 | (0 if b & 32 else 64)) for b in m.mem[0x400 + row * 40:0x428 + row * 40])
+    rec = int(screen(18).split()[1])
+    sh.run(["put", pc, "/juegos/pantalla.prg"])
+    check("ARCHIVO RECIBIDO" in screen(8) and "PANTALLA.PRG" in screen(10) and "12 DE     12 KB" in screen(14), "pantalla: " + " / ".join(screen(r).strip() for r in (8, 10, 14, 18)))
+    check(all(b == 0xA0 for b in m.mem[0x400 + 485:0x400 + 515]), "pantalla: barra completa")
+    sh.run(["get", "/juegos/pantalla.prg", os.path.join(tmp, "baja")])
+    check("ARCHIVO ENVIADO" in screen(8) and screen(18).split() == ["RECIBIDOS:", str(rec + 1), "ENVIADOS:", "1"], "pantalla: contadores")
+    check(link.retries == 0, "sin repeticiones hasta aqui")
     m.noise = .0003; card.flip = card.writes + 5; n = link.retries
     fat.write_file(sh.walk("/juegos")[-1], "RUIDO.BIN", data[:6000]); m.noise = 0
     check(link.retries > n, "ruido y una escritura mal guardada: %d repeticiones" % (link.retries - n))
@@ -337,7 +345,7 @@ def main():
         check(set(got) == set(files), "arbol completo, %d archivos" % len(files))
         check(all(b"".join(fat.read_file(e)) == files[p] for p, e in got.items()), "contenidos iguales")
         card = Card(img, sdhc); m = C64(card); c64sd.time.sleep = lambda s: m.run(int(s * 985248)); link = Link(m)
-        check(link.start() == 2, "servidor responde")
+        check(link.start() == c64sd.SERVER, "servidor responde")
         t = m.now; sh = Shell(Fat(link), io.StringIO())
         big = sh.walk("/fraga.bin")[-1]; r = card.reads; t = m.now
         d = b"".join(sh.fat.read_file(big)); s = (m.now - t) / 985248
@@ -356,7 +364,7 @@ def main():
         try: link.read(mb * 2048 + 200); check(False, "sector inexistente")
         except Error as x: check("tarjeta" in str(x), "sector inexistente: " + str(x))
         m.mem[0x4000:0x5000] = bytes(4096)
-        check(link.update(PRG) == 2, "actualizar el servidor por el cable")
+        check(link.update(PRG) == c64sd.SERVER, "actualizar el servidor por el cable")
         check(m.overrun == 0, "ningun byte perdido al recibir")
         check(link.read(0) == ImgDev(img).read(0), "sigue leyendo despues")
     print("FALLOS: %d" % check.bad)

@@ -14,8 +14,17 @@ import shlex
 import struct
 import sys
 import time
+import unicodedata
 
 SECT = 512
+
+
+SERVER = 3                              # version de servidor/servidor.c
+PRG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../build/servidor/SERVIDOR.PRG")
+
+# avisos para la pantalla del C64 (msg_t en servidor.c)
+INFO, BEGIN, RECEIVED, SENT, KEEP = range(5)
+YELLOW, GREEN, RED, WHITE = 7, 13, 10, 1
 
 
 class Error(Exception):
@@ -144,6 +153,37 @@ class Link:
         while len(done) < n:
             self._retry(once, done)
 
+    def status(self, kind, color, action, name="", size=0):
+        """Muestra en la pantalla del C64 lo que se esta haciendo."""
+        if self.version < 3:
+            return
+
+        def codes(s, n):
+            s = unicodedata.normalize("NFKD", s).upper()
+            s = "".join(c for c in s if not unicodedata.combining(c))
+            if len(s) > n:                  # se ven el principio y la extension
+                s = s[:n - 7] + "..." + s[-4:]
+            return bytes(ord(c) & 0x3F if 32 <= ord(c) < 96 else 0x64 if c == "_" else 0x3F
+                         for c in s).ljust(n)
+        kb = str((size + 1023) // 1024)
+        m = struct.pack("<BBI6s4x", kind, color, (size + SECT - 1) // SECT, codes(kb.rjust(6), 6))
+        m = (m + codes(action, 32) + codes(name, 32)).ljust(SECT, b"\0")
+
+        def once():
+            self._request(b"S")
+            if self._status() != 2:
+                raise Error("respuesta danada")
+            self.port.write(m + struct.pack(">H", crc16(m)))
+            if self._status():
+                raise Error("bloque danado en el cable")
+        self._retry(once)
+
+    def upgrade(self):
+        """Si el servidor de la SD es antiguo, arranca el nuevo por el cable."""
+        if self.version < SERVER and os.path.exists(PRG):
+            with open(PRG, "rb") as f:
+                self.update(f.read())
+
     def update(self, prg):
         """Arranca otra version del servidor sin pasar por la SD."""
         if prg[:2] != b"\x01\x08" or len(prg) > 0x3800:
@@ -182,6 +222,7 @@ class Fat:
         self.dev = dev                  # read(lba, n), write(lba, datos)
         self.undo_dir = None            # donde anotar lo que se cambia
         self.log = None
+        self.notify = getattr(dev, "status", lambda *a: None)
         self.cache = {}                 # sectores de la FAT
         self.dirs = {}
         self.dsec = {}                  # sectores de carpetas
@@ -398,6 +439,7 @@ class Fat:
                 raise Error("la tarjeta cambio despues de esa subida: no es seguro deshacerla")
         for lba, old, _ in reversed(recs):
             self.dev.write(lba, old)
+        self.notify(INFO, GREEN, "ULTIMA SUBIDA DESHECHA")
         os.replace(path, path + ".hecho")
         self.refresh()
 
@@ -566,9 +608,11 @@ class Fat:
         self.log = None
         raw, long = self._names(d, name)
         nrec = len(self._records(raw, name, long, 0x20, 0, 0, time.localtime()))
+        self.notify(INFO, YELLOW, "BUSCANDO ESPACIO...", name)
         slots, end, secs = self._slots(d, nrec)
         size = self.spc * SECT
         clus, done = self._alloc((len(data) + size - 1) // size), 0
+        self.notify(BEGIN, YELLOW, "RECIBIENDO ARCHIVO...", name, len(data))
         for a, k in self._spans(clus):
             blk = data[done:done + k * size]
             blk += bytes(-len(blk) % SECT)
@@ -576,6 +620,7 @@ class Fat:
             self.dev.write(self.data + (a - 2) * self.spc, blk,
                            progress and (lambda n: progress(min(base + n * SECT, len(data)), len(data))))
             done += k * size
+        self.notify(KEEP, YELLOW, "GUARDANDO EN LA CARPETA...", name)
         self._chain(clus)
         self._flush()
         recs = self._records(raw, name, long, 0x20, clus[0] if clus else 0, len(data),
@@ -591,6 +636,7 @@ class Fat:
             self._meta(lba, secs[lba])
         if clus:
             self._count(len(clus), clus[-1])
+        self.notify(RECEIVED, GREEN, "ARCHIVO RECIBIDO", name)
         self.dirs, self.dsec = {}, {}
 
 
@@ -656,6 +702,7 @@ class Shell:
         if not p[-1].is_dir:
             raise Error("no es una carpeta: " + path)
         self.path = p
+        self.fat.notify(INFO, WHITE, "CARPETA ABIERTA:", self.cwd())
 
     def do_pwd(self):
         self.say(self.cwd())
@@ -680,11 +727,13 @@ class Shell:
             raise Error("ya existe en el PC, no lo reemplazo: " + dest)
         show = self.meter()
         tmp = dest + ".parcial"
+        self.fat.notify(BEGIN, YELLOW, "ENVIANDO ARCHIVO...", e.name, e.size)
         try:
             with open(tmp, "wb") as f:
                 for d in self.fat.read_file(e, show):
                     f.write(d)
             os.rename(tmp, dest)
+            self.fat.notify(SENT, GREEN, "ARCHIVO ENVIADO", e.name)
         except BaseException:
             if os.path.exists(tmp):
                 os.remove(tmp)
@@ -724,13 +773,19 @@ class Shell:
         link = self.fat.dev
         if getattr(link, "version", 2) >= 2:
             return
-        prg = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../build/servidor/SERVIDOR.PRG")
-        if not os.path.exists(prg):
+        if not os.path.exists(PRG):
             raise Error("el SERVIDOR.PRG de la SD es antiguo: compila el nuevo (tools/build_servidor.sh)")
         self.say("  actualizando el servidor del C64 (hasta el reset)...")
-        with open(prg, "rb") as f:
-            if link.update(f.read()) < 2:
-                raise Error("build/servidor/SERVIDOR.PRG es antiguo")
+        link.upgrade()
+        if link.version < 2:
+            raise Error("build/servidor/SERVIDOR.PRG es antiguo")
+
+    def stopped(self, text):
+        """Avisa en el C64, si se puede, que la copia no termino."""
+        try:
+            self.fat.notify(KEEP, RED, text)
+        except (Error, OSError):
+            pass
 
     def run(self, args):
         if not args:
@@ -774,6 +829,7 @@ def main(argv):
             with open(args[1], "rb") as f:
                 print("servidor version", link.update(f.read()))
             return
+        link.upgrade()
         sh = Shell(Fat(link))
         sh.fat.undo_dir = os.path.join(os.path.expanduser("~"), ".c64sd")
         if args:
@@ -788,9 +844,12 @@ def main(argv):
                 sh.run(args)
             except (Error, OSError, ValueError) as e:
                 print("  " + str(e))
+                if "no responde" not in str(e):
+                    sh.stopped("NO SE PUDO COMPLETAR")
             except KeyboardInterrupt:
                 print("\n  cancelado")
                 link._quiet()
+                sh.stopped("CANCELADO")
             except EOFError:
                 break
     except Error as e:
