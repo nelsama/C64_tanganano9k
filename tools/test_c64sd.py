@@ -1,9 +1,10 @@
 """Prueba SERVIDOR.PRG + c64sd.py sin placa: 6502 simulado (py65), SD por SPI y
 UART con sus tiempos. Tarjetas creadas con pyfatfs.
     python -m pip install py65 pyfatfs "setuptools<81"
-    bash tools/build_servidor.sh; python tools/test_c64sd.py [16|32]
+    bash tools/build_servidor.sh; python tools/test_c64sd.py [16|32|put16|put32]
+Las pruebas put revisan las tarjetas con fsck.fat, por WSL.
 """
-import io, os, random, sys, tempfile, time, hashlib
+import io, os, random, subprocess, sys, tempfile, time, hashlib
 from py65.devices.mpu6502 import MPU
 sys.path.insert(0, os.path.dirname(__file__))
 import c64sd
@@ -15,18 +16,29 @@ BYTE = 85                       # ciclos por byte del UART (PAL, el peor caso)
 
 class Card:
     def __init__(self, img, sdhc=True):
-        self.f, self.sdhc = open(img, "rb"), sdhc
+        self.f, self.sdhc = open(img, "r+b"), sdhc
+        self.wr, self.writes, self.flip = None, 0, 0
         self.q, self.cmd, self.idle, self.acmd = [], [], True, 0
-        self.reads = 0
+        self.reads, self.pend = 0, False
 
     def xfer(self, b):
+        if self.wr is not None:         # token, 512 datos, CRC
+            if self.wr or b == 0xFE: self.wr.append(b)
+            if len(self.wr) == 515:
+                d = bytearray(self.wr[1:513]); self.writes += 1
+                if self.flip == self.writes: d[7] ^= 1      # la tarjeta guarda mal
+                self.f.seek(self.wa * 512 if self.sdhc else self.wa); self.f.write(d); self.f.flush()
+                self.wr, self.q = None, [0xE5] + [0] * 300
+            return 0xFF
         if self.cmd or (b & 0xC0) == 0x40:
             self.cmd.append(b)
             if len(self.cmd) == 6:
                 self.run(self.cmd[0] & 63, int.from_bytes(bytes(self.cmd[1:5]), "big"))
                 self.cmd = []
             return 0xFF
-        return self.q.pop(0) if self.q else 0xFF
+        r = self.q.pop(0) if self.q else 0xFF
+        if self.pend and not self.q: self.pend, self.wr = False, []
+        return r
 
     def run(self, c, a):
         if c == 0: self.q = [0xFF, 1]; self.idle = True
@@ -41,6 +53,7 @@ class Card:
             self.reads += 1
             if len(d) < 512: self.q = [0xFF, 0x40]
             else: self.q = [0xFF, 0] + [0xFF] * 20 + [0xFE] + list(d) + list(crc16(d).to_bytes(2, "big"))
+        elif c == 24: self.q, self.wr, self.wa = [0xFF, 0], None, a; self.pend = True
         else: raise AssertionError("orden SD no permitida: CMD%d" % c)   # p.ej. escribir
 
 
@@ -112,7 +125,11 @@ class C64:
 
 
 class ImgDev:
-    def __init__(self, f): self.f = open(f, "rb")
+    def __init__(self, f, cut=None): self.f, self.cut, self.n = open(f, "r+b"), cut, 0
+    def write(self, lba, d, progress=None):
+        for i in range(0, len(d), 512):
+            if self.n == self.cut: raise Error("corte")
+            self.n += 1; self.f.seek(lba * 512 + i); self.f.write(d[i:i + 512]); self.f.flush()
     def read(self, lba, n=1): self.f.seek(lba * 512); return self.f.read(n * 512)
 
 
@@ -156,7 +173,159 @@ def check(ok, what):
 check.bad = 0
 
 
+def wsl(*a, inp=None):
+    for _ in range(3):                  # WSL a veces tarda en arrancar
+        r = subprocess.run(["wsl.exe", "-e", *a], capture_output=True)
+        if b"W\0s\0l\0/" not in r.stdout + r.stderr: break
+    return r.returncode, r.stdout.decode("utf8", "replace") + r.stderr.decode("utf8", "replace")
+
+
+def lin(p): return "/mnt/" + p[0].lower() + p[2:].replace("\\", "/")
+
+
+def fsck(*imgs):
+    """Lineas de problemas que ve fsck.fat (Linux) en cada imagen."""
+    out = {}
+    for img in imgs:
+        p = "/mnt/" + img[0].lower() + img[2:].replace("\\", "/")
+        rc, t = wsl("/usr/sbin/fsck.fat", "-n", "-v", p)
+        assert "clusters" in t, t
+        out[img] = (rc, t)
+    return out
+
+
+def serious_in(t):
+    return [l for l in t.splitlines() if any(w in l.lower() for w in (
+        "shared", "bad ", "beyond", "contains a free", "size is", "invalid", "differ", "truncat"))]
+
+
+def shape(fat):
+    """Cadenas de todo el arbol: nada compartido ni fuera de lugar."""
+    seen = set()
+    def go(e):
+        c = e.clus if e.clus else None
+        while c is not None:
+            assert 2 <= c < fat.nclus and c not in seen, "cluster compartido"
+            seen.add(c); c = fat.next(c)
+        if e.is_dir:
+            for x in fat.listdir(e): go(x)
+    go(fat.rootdir)
+
+
+NAMES = ["SONICO.D64", "sonic2.d64", "Un nombre largo de verdad (v1.2).crt", "Un nombre largo de otra cosa.crt",
+         "trece-letras!", "ExactoTreceLe.prg"[:13], "niño ñandú.prg", "a.b.c.d64", ".oculto", "JUEGO +1.PRG", "x" * 200 + ".prg"]
+
+
+def put_tests(kind):
+    import shutil
+    tmp = tempfile.mkdtemp(prefix="c64put_"); img = os.path.join(tmp, "t.img"); rnd = random.Random(5)
+    if kind == "put16": files = make(img, 16, 32, False)
+    else:
+        with open(img, "wb") as f: f.truncate(40 << 20)
+        rc, t = wsl("/usr/sbin/mkfs.fat", "-F", "32", "-s", "1", "/mnt/" + img[0].lower() + img[2:].replace("\\", "/"))
+        assert rc == 0, t
+        from pyfatfs.PyFatFS import PyFatFS
+        fs = PyFatFS(img); fs.makedirs("/JUEGOS/DISCOS"); fs.makedir("/Carpeta con nombre largo")
+        files = {"/JUEGOS/A.PRG": rnd.randbytes(3000), "/B.PRG": rnd.randbytes(700)}
+        for p, d in files.items(): fs.writebytes(p, d)
+        fs.close()
+    wsl("/usr/sbin/fsck.fat", "-a", lin(img)); check(fsck(img)[img][0] == 0, "tarjeta de partida limpia")
+    dev = ImgDev(img); fat = Fat(dev); sh = Shell(fat, io.StringIO())
+    def put(where, name, d):
+        fat.write_file(sh.walk(where)[-1], name, d); files[(where if where != "/" else "") + "/" + name] = d
+    for w in ("/", "/JUEGOS/DISCOS", "/Carpeta con nombre largo"):
+        for n in NAMES: put(w, n, rnd.randbytes(rnd.choice([0, 1, 511, 512, 513, 2048, 5000, 70000])))
+    for i in range(120): put("/JUEGOS", "Archivo numero %d.prg" % i, b"%d" % i)
+    got = dict(tree(Fat(ImgDev(img))))
+    check(set(got) == set(files), "%d archivos subidos, arbol correcto" % (len(files)))
+    f2 = Fat(ImgDev(img)); shape(f2)
+    check(all(b"".join(f2.read_file(e)) == files[p] for p, e in got.items()), "contenidos iguales, tambien los de antes")
+    rc, t = fsck(img)[img]
+    check(rc == 0, "fsck.fat: ningun problema")
+    if rc: print(t)
+    for n in ("SONICO.D64", "sonico.d64", "UNNOMB~1.CRT"):
+        try: fat.write_file(fat.rootdir, n, b"x"); check(False, "no reemplaza " + n)
+        except Error: check(True, "no reemplaza " + n)
+    before = hashlib.md5(open(img, "rb").read()).digest()
+    try: fat.write_file(fat.rootdir, "GRANDE.BIN", bytes(45 << 20)); check(False, "sin espacio")
+    except Error as e: check(before == hashlib.md5(open(img, "rb").read()).digest(), "sin espacio: avisa y no toca nada")
+    # corte en cada escritura posible, agrandando la carpeta
+    dev.f.close(); cutimg = os.path.join(tmp, "cut.img"); new = rnd.randbytes(5000); bad = k = undone = undobad = 0; samples = []
+    where = "/JUEGOS/DISCOS"
+    for name in ("Archivo que se corta a la mitad.prg", "OTRO CORTE.D64"):
+        k = 0; img_f = open(img, "rb"); fat = Fat(ImgDev(img)); dirclus = []
+        for pth in ("/", "/JUEGOS", "/JUEGOS/DISCOS"):
+            c = Shell(fat, None).walk(pth)[-1].clus or None
+            while c is not None: dirclus.append(c); c = fat.next(c)
+        fat.dev.f.close()
+        while True:
+            shutil.copyfile(img, cutimg); d = ImgDev(cutimg, k); f = Fat(d); f.undo_dir = os.path.join(tmp, "u%s%d" % (name[0], k)); s = Shell(f, io.StringIO()); full = False
+            try: f.write_file(s.walk(where)[-1], name, new); full = True
+            except Error as e: assert "corte" in str(e), e
+            d.f.close(); f = Fat(ImgDev(cutimg)); g = dict(tree(f)); shape(f)
+            extra = set(g) - set(files)
+            ok = set(files) <= set(g) and len(extra) <= 1 and all(b"".join(f.read_file(g[x])) == new for x in extra)
+            ok = ok and all(b"".join(f.read_file(g[p])) == files[p] for p in list(files)[:12])
+            bad += not ok
+            f.dev.f.close()
+            d2 = ImgDev(cutimg); f = Fat(d2); f.undo_dir = os.path.join(tmp, "u%s%d" % (name[0], k))
+            if os.path.isdir(f.undo_dir):               # deshacer desde cualquier corte
+                f.undo(); undone += 1
+                for a, b in ((0, fat.data), *[(fat.data + (c - 2) * fat.spc, fat.spc) for c in dirclus]):
+                    d2.f.seek(a * 512); img_f.seek(a * 512); undobad += d2.f.read(b * 512) != img_f.read(b * 512)
+            d2.f.close()
+            if k % 5 == 0: rc, t = fsck(cutimg)[cutimg]; samples.append(t)
+            k += 1
+            if full: break
+        # llena la carpeta para que el segundo caso la agrande
+        if name.startswith("Arch"):
+            dev = ImgDev(img); fat = Fat(dev); sh = Shell(fat, io.StringIO())
+            while True:
+                dd = sh.walk(where)[-1]; fat.refresh(); n0 = sum(len(b) for _, b in fat._dir_sectors(dd))
+                used = sum(b[o] not in (0,) for _, b in fat._dir_sectors(dd) for o in range(0, 512, 32))
+                if used >= n0 // 32 - 1: break
+                put(where, "R%05d.PRG" % len(files), b"r")
+            dev.f.close()
+    check(bad == 0, "corte en cada escritura: nada danado (%d puntos)" % k)
+    serious = [l for t in samples for l in serious_in(t)
+               if l.strip() != "FATs differ but appear to be intact."]     # corte entre las dos copias
+    check(undone and not undobad, "deshacer desde cada corte: tabla y carpetas identicas a antes (%d veces)" % undone)
+    check(not serious, "fsck.fat en cortes de muestra: solo espacio perdido" + "".join("\n    " + x for x in serious[:5]))
+    # por el 6502
+    card = Card(img); m = C64(card); link = Link(m); c64sd.time.sleep = lambda s: m.run(int(s * 985248))
+    link.start(); fat = Fat(link); sh = Shell(fat, io.StringIO()); pc = os.path.join(tmp, "Mi juego nuevo.prg")
+    data = rnd.randbytes(12000); open(pc, "wb").write(data); t = m.now; sh.run(["put", pc, "juegos/discos"])
+    check(True, "subido por el 6502, %.1f KB/s con carpetas y FAT" % (len(data) / 1024 / ((m.now - t) / 985248)))
+    n = card.writes
+    for bad_dest in ("juegoz", "/juegos/nada/", "/nada/x.prg", "/juegos/discos/mi juego nuevo.prg"):
+        try: sh.run(["put", pc, bad_dest]); check(False, "destino malo: " + bad_dest)
+        except Error as e: check(card.writes == n, "destino malo, no escribe: " + str(e))
+    sh.run(["put", pc, "/juegos/otro.prg"]); check(sh.walk("/juegos/otro.prg")[-1].size == len(data), "subir con otro nombre")
+    free = fat._alloc(64); assert free[-1] - free[0] == 63; t = m.now       # solo escribir datos, sin huella
+    link.write(fat.data + (free[0] - 2) * fat.spc, rnd.randbytes(32 * 512)); s = (m.now - t) / 985248
+    check(True, "escritura verificada, %.1f KB/s" % (16 / s))
+    fat.undo_dir = os.path.join(tmp, "u"); h = hashlib.md5(open(img, "rb").read(fat.data * 512)).digest()
+    fat.write_file(sh.walk("/juegos")[-1], "PARA DESHACER.BIN", data[:6000]); sh.run(["undo"])
+    check(h == hashlib.md5(open(img, "rb").read(fat.data * 512)).digest(), "deshacer por el 6502")
+    try: sh.run(["undo"]); check(False, "sin mas que deshacer")
+    except Error as e: check("nada" in str(e), "sin mas que deshacer")
+    fat.write_file(sh.walk("/juegos")[-1], "UNO MAS.BIN", b"1"); fat.undo_dir = None
+    fat.write_file(sh.walk("/juegos")[-1], "OTRO MAS.BIN", b"1"); fat.undo_dir = os.path.join(tmp, "u")
+    try: fat.undo(); check(False, "no deshace si hubo cambios despues")
+    except Error as e: check("segur" in str(e), "no deshace si hubo cambios despues")
+    m.noise = .0003; card.flip = card.writes + 5; n = link.retries
+    fat.write_file(sh.walk("/juegos")[-1], "RUIDO.BIN", data[:6000]); m.noise = 0
+    check(link.retries > n, "ruido y una escritura mal guardada: %d repeticiones" % (link.retries - n))
+    f = Fat(ImgDev(img)); s = Shell(f, io.StringIO()); shape(f)
+    check(b"".join(f.read_file(s.walk("/juegos/discos/mi juego nuevo.prg")[-1])) == data and
+          b"".join(f.read_file(s.walk("/juegos/ruido.bin")[-1])) == data[:6000], "los dos iguales en la tarjeta")
+    check(m.overrun == 0, "ningun byte perdido al recibir")
+    rc, t = fsck(img)[img]; check(rc in (0, 1) and not serious_in(t), "fsck.fat al final" + ("" if rc == 0 else t))
+    print("FALLOS: %d" % check.bad); return check.bad
+
+
 def main():
+    if sys.argv[1:] and sys.argv[1].startswith("put"): return put_tests(sys.argv[1])
     tmp = tempfile.mkdtemp(prefix="c64sd_")
     for ftype, mb, mbr, sdhc in ((16, 32, False, False), (32, 64, True, True)):
         if sys.argv[1:] and str(ftype) not in sys.argv[1:]: continue
@@ -168,7 +337,7 @@ def main():
         check(set(got) == set(files), "arbol completo, %d archivos" % len(files))
         check(all(b"".join(fat.read_file(e)) == files[p] for p, e in got.items()), "contenidos iguales")
         card = Card(img, sdhc); m = C64(card); c64sd.time.sleep = lambda s: m.run(int(s * 985248)); link = Link(m)
-        check(link.start() == 1, "servidor responde")
+        check(link.start() == 2, "servidor responde")
         t = m.now; sh = Shell(Fat(link), io.StringIO())
         big = sh.walk("/fraga.bin")[-1]; r = card.reads; t = m.now
         d = b"".join(sh.fat.read_file(big)); s = (m.now - t) / 985248
@@ -187,7 +356,7 @@ def main():
         try: link.read(mb * 2048 + 200); check(False, "sector inexistente")
         except Error as x: check("tarjeta" in str(x), "sector inexistente: " + str(x))
         m.mem[0x4000:0x5000] = bytes(4096)
-        check(link.update(PRG) == 1, "actualizar el servidor por el cable")
+        check(link.update(PRG) == 2, "actualizar el servidor por el cable")
         check(m.overrun == 0, "ningun byte perdido al recibir")
         check(link.read(0) == ImgDev(img).read(0), "sigue leyendo despues")
     print("FALLOS: %d" % check.bad)

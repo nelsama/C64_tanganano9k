@@ -159,17 +159,19 @@ Está pensado para teclear a mano: el texto pegado pierde caracteres.
 ### Archivos de la SD desde el PC
 
 Con `SERVIDOR.PRG` corriendo en el C64 se puede ver la microSD desde el PC, por
-el mismo cable USB (115200, unos 9 KB/s), y bajar archivos:
+el mismo cable USB (115200), bajar archivos (unos 9 KB/s) y subirlos (unos
+3,6 KB/s, comprobados sector por sector):
 
 ```
 bash tools/build_servidor.sh        # build/servidor/SERVIDOR.PRG, copiarlo a la SD
 python -m pip install pyserial
-python tools/c64sd.py COM3          # ls, cd, get, pwd, exit
+python tools/c64sd.py COM3          # ls, cd, get, put, undo, pwd, exit
 ```
 
 El C64 solo entrega sectores; las carpetas FAT16/FAT32 y los nombres largos los
 interpreta el PC. Cada sector se comprueba con la CRC de la propia tarjeta. S1
-sale del servidor. `tools/test_c64sd.py` prueba todo sin placa (6502 simulado).
+sale del servidor. Al subir no se reemplaza ningún archivo, y `undo` deshace la
+última subida (lo que había se anota en `~/.c64sd`). `tools/test_c64sd.py` prueba todo sin placa (6502 simulado).
 
 ### Botones y conexiones
 

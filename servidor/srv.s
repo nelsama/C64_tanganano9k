@@ -2,7 +2,8 @@
 ; The UART holds one received byte: it must be read within 87 us (~88 CPU
 ; cycles). The receive loop takes 53, so even with a VIC bad line (43 cycles
 ; stolen every 504) it keeps up and the screen can stay on.
-        .export _srv_init, _rx_request, _rx_data, _tx, _tx_sector, _run_new
+        .export _srv_init, _rx_request, _rx_data, _tx, _tx_sector, _run_new, _sd_compare
+        .export _sd_write_block, _sd_read_block
         .export _rq
         .importzp ptr1, tmp1
 
@@ -157,6 +158,54 @@ _rq:    .res 8
         bne     @byte
         rts
 .endproc
+
+; uint8_t sd_compare(const uint8_t *p) : after sd_read_begin, takes the 512
+; bytes and compares them with p: 0 = equal
+.proc _sd_compare
+        sta     ptr1
+        stx     ptr1+1
+        ldy     #0
+        sty     tmp1            ; differences
+        ldx     #2
+@byte:  lda     #$FF
+        sta     SPI_TX
+@spi:   bit     SPI_ST
+        bvc     @spi
+        lda     SPI_RX
+        eor     (ptr1),y
+        ora     tmp1
+        sta     tmp1
+        iny
+        bne     @byte
+        inc     ptr1+1
+        dex
+        bne     @byte
+        lda     tmp1
+        rts                     ; X = 0
+.endproc
+
+; void sd_write_block(const uint8_t *p) : 512 bytes to the SD, used by
+; sd_write_sector instead of the one in sdcard_asm.s (half the time)
+.proc _sd_write_block
+        sta     ptr1
+        stx     ptr1+1
+        ldy     #0
+        ldx     #2
+@byte:  lda     (ptr1),y
+        sta     SPI_TX
+@spi:   bit     SPI_ST
+        bvc     @spi
+        lda     SPI_RX
+        iny
+        bne     @byte
+        inc     ptr1+1
+        dex
+        bne     @byte
+        rts
+.endproc
+
+_sd_read_block:                 ; sd_read_sector is not used here
+        rts
 
 ; void run_new(uint8_t pages) : $4000... to $0800... and SYS 2061, from the
 ; cassette buffer (this program is overwritten)

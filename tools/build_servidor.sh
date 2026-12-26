@@ -11,9 +11,9 @@ for c in servidor ../menu/lib/sdcard; do
   cc65 -t c64 -Os -r -I ../menu -o "$OUT/$(basename $c).s" $c.c
   ca65 -t c64 -o "$OUT/$(basename $c).o" "$OUT/$(basename $c).s"
 done
-for s in srv ../menu/lib/spi ../menu/lib/sdcard_asm; do
+for s in srv ../menu/lib/spi; do
   ca65 -t c64 -o "$OUT/$(basename $s).o" $s.s
 done
 ld65 -t c64 -m "$OUT/servidor.map" -o "$OUT/SERVIDOR.PRG" \
-  "$OUT"/{servidor,srv,sdcard,sdcard_asm,spi}.o c64.lib
+  "$OUT"/{servidor,srv,sdcard,spi}.o c64.lib
 ls -l "$OUT/SERVIDOR.PRG"
