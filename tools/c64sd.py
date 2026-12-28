@@ -19,7 +19,7 @@ import unicodedata
 SECT = 512
 
 
-SERVER = 3                              # version de servidor/servidor.c
+SERVER = 4                              # version de servidor/servidor.c
 PRG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../build/servidor/SERVIDOR.PRG")
 
 # avisos para la pantalla del C64 (msg_t en servidor.c)
@@ -186,7 +186,7 @@ class Link:
 
     def update(self, prg):
         """Arranca otra version del servidor sin pasar por la SD."""
-        if prg[:2] != b"\x01\x08" or len(prg) > 0x3800:
+        if prg[:2] != b"\x01\x08" or len(prg) > 0x7800:
             raise Error("no es un SERVIDOR.PRG")
         img = b"\0" + prg[2:]
         img += bytes(-len(img) % SECT)
@@ -221,7 +221,8 @@ class Fat:
     def __init__(self, dev):
         self.dev = dev                  # read(lba, n), write(lba, datos)
         self.undo_dir = None            # donde anotar lo que se cambia
-        self.log = None
+        self.log = None                 # la anotacion del cambio en curso
+        self.group = False              # varios cambios que se deshacen juntos
         self.notify = getattr(dev, "status", lambda *a: None)
         self.cache = {}                 # sectores de la FAT
         self.dirs = {}
@@ -250,6 +251,7 @@ class Fat:
         self.fsinfo = part + fsi if 0 < fsi < reserved else 0
         self.mirror = not self.is32 or not b[40] & 0x80
         self.dirty = set()
+        self.frees = False
         if not self.is32 and self.nclus - 2 < 4085:
             raise Error("FAT12 no se admite: formatea la tarjeta en FAT16 o FAT32")
         root = struct.unpack_from("<I", b, 44)[0] if self.is32 else 0
@@ -316,24 +318,27 @@ class Fat:
     def listdir(self, d):
         if d.clus in self.dirs:
             return self.dirs[d.clus]
-        out, lfn = [], {}
-        for _, sec in self._dir_sectors(d):
+        out, lfn, at = [], {}, []
+        for lba, sec in self._dir_sectors(d):
             for off in range(0, SECT, 32):
                 e = sec[off:off + 32]
                 if e[0] == 0:
                     self.dirs[d.clus] = out
                     return out
                 if e[0] == 0xE5:
-                    lfn = {}
+                    lfn, at = {}, []
                 elif e[11] & 0x3F == 0x0F:
                     if e[0] & 0x40:
-                        lfn = {"sum": e[13]}
+                        lfn, at = {"sum": e[13]}, []
                     lfn[e[0] & 0x1F] = e[1:11] + e[14:26] + e[28:32]
+                    at.append((lba, off))
                 elif e[11] & 0x08 or e[0] == 0x2E:
-                    lfn = {}
+                    lfn, at = {}, []
                 else:
-                    out.append(self._entry(e, lfn))
-                    lfn = {}
+                    x = self._entry(e, lfn)
+                    x.slots = (at if x.long else []) + [(lba, off)]
+                    out.append(x)
+                    lfn, at = {}, []
         self.dirs[d.clus] = out
         return out
 
@@ -346,13 +351,13 @@ class Fat:
         name = (base.lower() if e[12] & 8 else base)
         if ext:
             name += "." + (ext.lower() if e[12] & 16 else ext)
-        s = 0
+        s, long = 0, False
         for b in e[:11]:
             s = ((s >> 1) + ((s & 1) << 7) + b) & 0xFF
         parts = [lfn[i] for i in range(1, 21) if i in lfn]
         if parts and lfn.get("sum") == s and len(parts) == max(k for k in lfn if k != "sum"):
             u = b"".join(parts).decode("utf-16-le", "replace")
-            name = u.split("\0")[0].rstrip("\uffff")
+            name, long = u.split("\0")[0].rstrip("\uffff"), True
         t, dt = struct.unpack_from("<HH", e, 22)
         mt = None
         if dt:
@@ -361,7 +366,7 @@ class Fat:
         clus, size = struct.unpack_from("<HI", e, 26)
         clus |= struct.unpack_from("<H", e, 20)[0] << 16
         x = Entry(name, short, e[11], clus, size, mt)
-        x.raw = bytes(e[:11])
+        x.raw, x.rec, x.long = bytes(e[:11]), bytes(e), long
         return x
 
     def child(self, d, name):
@@ -407,7 +412,8 @@ class Fat:
             old = self.dev.read(lba)
             if self.log is None:
                 os.makedirs(self.undo_dir, exist_ok=True)
-                self.log = os.path.join(self.undo_dir, "%d.c64undo" % time.time_ns())
+                self.log = os.path.join(self.undo_dir, "%d%s.c64undo" % (
+                    time.time_ns(), "-borra" if self.frees else ""))
                 with open(self.log, "wb") as f:
                     f.write(self.boot[1])
             with open(self.log, "ab") as f:
@@ -415,9 +421,29 @@ class Fat:
                 f.flush()
                 os.fsync(f.fileno())
         self.dev.write(lba, new)
+        if lba in self.dsec:
+            self.dsec[lba] = new
+
+    def _begin(self, frees=False):
+        """Empieza un cambio; en un grupo, solo el primero relee la tarjeta."""
+        if not self.mirror:
+            raise Error("tarjeta con una sola FAT activa: no escribo en ella")
+        if not self.group or self.log is None:
+            self.refresh()
+            self.log = None
+        self.frees, self.dirs = frees, {}
+
+    def expire(self):
+        """Se va a escribir en espacio libre: lo borrado antes puede estar
+        ahi, y ya no se puede recuperar."""
+        if self.undo_dir and os.path.isdir(self.undo_dir):
+            for x in os.listdir(self.undo_dir):
+                if x.endswith("-borra.c64undo"):
+                    x = os.path.join(self.undo_dir, x)
+                    os.replace(x, x + ".vencido")
 
     def undo(self):
-        """Deja la tabla y las carpetas como antes de la ultima subida."""
+        """Deja la tabla y las carpetas como antes del ultimo cambio."""
         logs = [x for x in os.listdir(self.undo_dir) if x.endswith(".c64undo")] \
             if self.undo_dir and os.path.isdir(self.undo_dir) else []
         if not logs:
@@ -427,7 +453,7 @@ class Fat:
             d = f.read()
         self.refresh()
         if d[:SECT] != self.boot[1]:
-            raise Error("la ultima subida fue a otra tarjeta")
+            raise Error("el ultimo cambio fue en otra tarjeta")
         size = 4 + 2 * SECT             # un registro a medias no llego a escribirse
         recs = [d[i:i + size] for i in range(SECT, len(d) - size + 1, size)]
         recs = [(struct.unpack_from("<I", r)[0], r[4:4 + SECT], r[4 + SECT:]) for r in recs]
@@ -436,10 +462,10 @@ class Fat:
             seen.setdefault(lba, []).extend((old, new))
         for lba, ok in seen.items():    # valen los estados intermedios de un corte
             if self.dev.read(lba) not in ok:
-                raise Error("la tarjeta cambio despues de esa subida: no es seguro deshacerla")
+                raise Error("la tarjeta cambio despues: no es seguro deshacer")
         for lba, old, _ in reversed(recs):
             self.dev.write(lba, old)
-        self.notify(INFO, GREEN, "ULTIMA SUBIDA DESHECHA")
+        self.notify(INFO, GREEN, "ULTIMO CAMBIO DESHECHO")
         os.replace(path, path + ".hecho")
         self.refresh()
 
@@ -493,7 +519,7 @@ class Fat:
                 out.append([c, 1])
         return out
 
-    def _names(self, d, name):
+    def _names(self, d, name, skip=None):
         """(nombre corto de 11 bytes, hace falta nombre largo)"""
         if not name or name != name.rstrip(". ") or name != name.lstrip(" ") or \
                 any(c in '<>:"/\\|?*' or ord(c) < 32 or ord(c) == 127 for c in name):
@@ -502,6 +528,8 @@ class Fat:
             raise Error("nombre demasiado largo")
         used = set()
         for e in self.listdir(d):
+            if e.raw == skip:           # la que cambia de nombre
+                continue
             if name.lower() in (e.name.lower(), e.short.lower()):
                 raise Error("ya existe en la SD, no lo reemplazo: " + e.name)
             used.add(e.raw)
@@ -527,12 +555,17 @@ class Fat:
         raise Error("demasiados nombres parecidos en la carpeta")
 
     @staticmethod
-    def _records(raw, name, long, attr, clus, size, now):
-        """Las entradas de carpeta de 32 bytes, en su orden."""
+    def _rec(attr, clus, size, now=None):
+        now = now or time.localtime()
         t = now.tm_hour << 11 | now.tm_min << 5 | now.tm_sec // 2
         dt = max(now.tm_year - 1980, 0) << 9 | now.tm_mon << 5 | now.tm_mday
-        e = struct.pack("<11sBBBHHHHHHHI", raw, attr, 0, 0, t, dt, dt, clus >> 16,
-                        t, dt, clus & 0xFFFF, size)
+        return struct.pack("<11sBBBHHHHHHHI", b"", attr, 0, 0, t, dt, dt, clus >> 16,
+                           t, dt, clus & 0xFFFF, size)
+
+    @staticmethod
+    def _records(raw, name, long, e):
+        """Las entradas de carpeta de 32 bytes, en su orden, con los datos de e."""
+        e = raw + e[11:12] + bytes([e[12] & ~0x18]) + e[13:]
         if not long:
             return [e]
         s = 0
@@ -575,9 +608,9 @@ class Fat:
         while self.next(c) is not None:
             c = self.next(c)
         new = self._alloc((n - len(run) + self.spc * 16) // (self.spc * 16))
+        self.expire()
         for a, k in self._spans(new):   # vacios antes de unirlos
             self.dev.write(self.data + (a - 2) * self.spc, bytes(k * self.spc * SECT))
-            self.dsec = {}
         self._chain(new)
         self._flush()
         self._set(c, new[0])
@@ -589,29 +622,142 @@ class Fat:
         for a, b in zip(clus, clus[1:] + [0x0FFFFFFF]):
             self._set(a, b)
 
+    def _insert(self, place, recs, old=()):
+        """Escribe las entradas recs en place (de _slots) y borra las de old.
+        Lo visible (la ultima de recs) va al final; si old esta en ese mismo
+        sector, sale en la misma escritura."""
+        slots, end, secs = place
+        recs = recs + [bytes(32)] * end     # nuevo final de la carpeta
+        order = []
+        for (lba, off), r in zip(slots, recs):
+            secs[lba][off:off + 32] = r
+            if lba not in order:
+                order.append(lba)
+        seen = slots[len(recs) - end - 1][0]
+        rest = [x for x in old if x[0] != seen]
+        for lba in [x for x in reversed(order) if x != seen] + [seen]:
+            if lba == seen:
+                for _, off in (x for x in old if x[0] == seen):
+                    secs[lba][off] = 0xE5
+            self._meta(lba, secs[lba])
+        self._erase(rest)
+        self.dirs = {}
+
+    def _erase(self, slots):
+        for lba in dict.fromkeys(x[0] for x in slots):
+            s = bytearray(self.dev.read(lba))
+            for off in (x[1] for x in slots if x[0] == lba):
+                s[off] = 0xE5
+            self._meta(lba, s)
+        self.dirs = {}
+
+    def _same(self, d, e):
+        """e otra vez, como esta ahora en la tarjeta."""
+        for x in self.listdir(d):
+            if x.raw == e.raw and x.clus == e.clus:
+                if x.attr & 5:
+                    raise Error("protegido (solo lectura o de sistema): " + x.name)
+                return x
+        raise Error("ya no existe: " + e.name)
+
+    def make_dir(self, d, name):
+        self._begin()
+        raw, long = self._names(d, name)
+        n = len(self._records(raw, name, long, bytes(32)))
+        place = self._slots(d, n)
+        c, = self._alloc(1)
+        self.expire()
+        rec = self._rec(0x10, c, 0)
+        up = 0 if d.clus == self.rootdir.clus else d.clus
+        first = b".".ljust(11) + rec[11:] + b"..".ljust(11) + self._rec(0x10, up, 0)[11:]
+        self.dev.write(self.data + (c - 2) * self.spc, first.ljust(self.spc * SECT, b"\0"))
+        self._chain([c])
+        self._flush()
+        self._insert(place, self._records(raw, name, long, rec))
+        self._count(1, c)
+        self.notify(INFO, GREEN, "CARPETA CREADA", name)
+
+    def delete(self, d, e):
+        """Un archivo, o una carpeta vacia."""
+        self._begin(True)
+        e = self._same(d, e)
+        if e.is_dir and self.listdir(e):
+            raise Error("la carpeta no esta vacia: " + e.name)
+        clus = self._clusters(e)
+        self.notify(INFO, YELLOW, "BORRANDO...", e.name)
+        self._erase(e.slots)            # primero la carpeta, despues la FAT
+        for c in clus:
+            self._set(c, 0)
+        self._flush()
+        if clus:
+            self._count(-len(clus), None)
+        self.notify(INFO, GREEN, "BORRADO", e.name)
+
+    def move(self, d, e, path, name=None):
+        """e pasa de la carpeta d a la ultima de path, con otro nombre si se da."""
+        self._begin()
+        e, to = self._same(d, e), path[-1]
+        name = name or e.name
+        here = to.clus == d.clus
+        if e.is_dir and any(x.clus == e.clus for x in path):
+            raise Error("no se puede mover una carpeta dentro de si misma")
+        if here and name == e.name:
+            return
+        raw, long = self._names(to, name, e.raw if here else None)
+        recs = self._records(raw, name, long, e.rec)
+        if here and len(recs) == len(e.slots) == 1:
+            lba, off = e.slots[0]           # una sola escritura
+            s = bytearray(self.dev.read(lba))
+            s[off:off + 32] = recs[0]
+            self._meta(lba, s)
+            self.dirs = {}
+        else:
+            self._insert(self._slots(to, len(recs)), recs, e.slots)
+        if e.is_dir and not here:           # su ".."
+            lba = self.data + (e.clus - 2) * self.spc
+            s = bytearray(self.dev.read(lba))
+            up = 0 if to.clus == self.rootdir.clus else to.clus
+            struct.pack_into("<H", s, 32 + 20, up >> 16)
+            struct.pack_into("<H", s, 32 + 26, up & 0xFFFF)
+            self._meta(lba, s)
+        self.notify(INFO, GREEN, "NOMBRE CAMBIADO" if here else "MOVIDO", name)
+
     def _count(self, used, last):
         fsi = self._fsinfo()
         if fsi:
             free = struct.unpack_from("<I", fsi, 488)[0]
-            if used <= free < self.nclus:
+            if free < self.nclus and 0 <= free - used < self.nclus:
                 struct.pack_into("<I", fsi, 488, free - used)
-            struct.pack_into("<I", fsi, 492, last)
+            if last:
+                struct.pack_into("<I", fsi, 492, last)
             self._meta(self.fsinfo, fsi)
 
-    def write_file(self, d, name, data, progress=None, now=None):
-        """Crea el archivo name en la carpeta d. No reemplaza."""
-        if not self.mirror:
-            raise Error("tarjeta con una sola FAT activa: no escribo en ella")
+    def _clusters(self, e):
+        return [c for lba, n in (self.chain(e.clus) if e.clus else ())
+                for c in range((lba - self.data) // self.spc + 2, (lba - self.data + n) // self.spc + 2)]
+
+    def write_file(self, d, name, data, progress=None, now=None, old=None):
+        """Crea el archivo name en la carpeta d. Con old (un archivo de d),
+        reemplaza su contenido y conserva su nombre: el nuevo va a espacio
+        libre y lo viejo se suelta al final, asi un corte deja uno entero."""
         if len(data) > 0xFFFFFFFF:
             raise Error("archivo demasiado grande")
-        self.refresh()
-        self.log = None
-        raw, long = self._names(d, name)
-        nrec = len(self._records(raw, name, long, 0x20, 0, 0, time.localtime()))
-        self.notify(INFO, YELLOW, "BUSCANDO ESPACIO...", name)
-        slots, end, secs = self._slots(d, nrec)
+        self._begin(old is not None)
+        if old:
+            old = self._same(d, old)
+            if old.is_dir:
+                raise Error("es una carpeta: " + old.name)
+            name, gone = old.name, self._clusters(old)
+            self.notify(INFO, YELLOW, "BUSCANDO ESPACIO...", name)
+        else:
+            raw, long = self._names(d, name)
+            nrec = len(self._records(raw, name, long, bytes(32)))
+            self.notify(INFO, YELLOW, "BUSCANDO ESPACIO...", name)
+            place, gone = self._slots(d, nrec), []
         size = self.spc * SECT
         clus, done = self._alloc((len(data) + size - 1) // size), 0
+        if clus:
+            self.expire()
         self.notify(BEGIN, YELLOW, "RECIBIENDO ARCHIVO...", name, len(data))
         for a, k in self._spans(clus):
             blk = data[done:done + k * size]
@@ -623,21 +769,22 @@ class Fat:
         self.notify(KEEP, YELLOW, "GUARDANDO EN LA CARPETA...", name)
         self._chain(clus)
         self._flush()
-        recs = self._records(raw, name, long, 0x20, clus[0] if clus else 0, len(data),
-                             now or time.localtime())
-        if end:
-            recs.append(bytes(32))      # nuevo final de la carpeta
-        order = []
-        for (lba, off), r in zip(slots, recs):
-            secs[lba][off:off + 32] = r
-            if lba not in order:
-                order.append(lba)
-        for lba in reversed(order):     # lo visible, al final
-            self._meta(lba, secs[lba])
-        if clus:
-            self._count(len(clus), clus[-1])
+        rec = self._rec(0x20, clus[0] if clus else 0, len(data), now)
+        if old:
+            lba, off = old.slots[-1]        # una sola escritura: del viejo al nuevo
+            s = bytearray(self.dev.read(lba))
+            s[off + 11] |= 0x20
+            s[off + 18:off + 32] = rec[18:]
+            self._meta(lba, s)
+            self.dirs = {}
+            for c in gone:
+                self._set(c, 0)
+            self._flush()
+        else:
+            self._insert(place, self._records(raw, name, long, rec))
+        if clus or gone:
+            self._count(len(clus) - len(gone), clus[-1] if clus else None)
         self.notify(RECEIVED, GREEN, "ARCHIVO RECIBIDO", name)
-        self.dirs, self.dsec = {}, {}
 
 
 # ----------------------------------------------------------------- consola
@@ -645,7 +792,10 @@ HELP = """  ls [carpeta]           ver el contenido
   cd carpeta             entrar (cd ..  sube,  cd /  va al inicio)
   get archivo [destino]  copiar al PC
   put archivo [carpeta]  copiar del PC a la SD
-  undo                   deshacer la ultima subida
+  mkdir carpeta          crear una carpeta
+  rm archivo...          borrar (tambien carpetas vacias), pide confirmar
+  mv origen destino      mover o cambiar el nombre
+  undo                   deshacer el ultimo cambio
   pwd                    carpeta actual
   exit                   salir"""
 
@@ -723,7 +873,7 @@ class Shell:
         dest = dest or local_name(e.name)
         if os.path.isdir(dest):
             dest = os.path.join(dest, local_name(e.name))
-        if os.path.exists(dest):
+        if os.path.exists(dest) and not self.replace(e.name, "el PC"):
             raise Error("ya existe en el PC, no lo reemplazo: " + dest)
         show = self.meter()
         tmp = dest + ".parcial"
@@ -732,7 +882,7 @@ class Shell:
             with open(tmp, "wb") as f:
                 for d in self.fat.read_file(e, show):
                     f.write(d)
-            os.rename(tmp, dest)
+            os.replace(tmp, dest)
             self.fat.notify(SENT, GREEN, "ARCHIVO ENVIADO", e.name)
         except BaseException:
             if os.path.exists(tmp):
@@ -756,17 +906,84 @@ class Shell:
             p = self.walk(head or ("/" if dest[:1] in "/\\" else "."))
             if "." not in name:         # una carpeta mal escrita, no un nombre
                 raise
+            if not p[-1].is_dir:
+                raise Error("no es una carpeta: " + p[-1].name)
         if not p[-1].is_dir:
-            raise Error("ya existe en la SD, no lo reemplazo: " + p[-1].name)
-        self.fat.write_file(p[-1], name, data, self.meter())
+            p, name = p[:-1], p[-1].name
+        try:
+            old = self.fat.child(p[-1], name)
+        except Error:
+            old = None
+        if old:
+            if old.is_dir or not self.replace(old.name, "la SD"):
+                raise Error("ya existe en la SD, no lo reemplazo: " + old.name)
+            name = old.name
+        self.fat.write_file(p[-1], name, data, self.meter(), old=old)
         self.say("\r  listo: %s/%s (%s)%s" % (
             "/".join(e.name for e in p), name, human(len(data)), " " * 30))
+
+    def place(self, path):
+        """(carpeta como lista, nombre nuevo o None si path es una carpeta)"""
+        try:
+            p = self.walk(path)
+            if p[-1].is_dir:
+                return p, None
+            return p[:-1], p[-1].name
+        except Error:
+            head, _, name = path.replace("\\", "/").rstrip("/").rpartition("/")
+            return self.walk(head or ("/" if path[:1] in "/\\" else ".")), name
+
+    def fresh(self):
+        self.writable()
+        self.fat.refresh()              # las carpetas, como estan ahora
+        self.path = self.walk(self.cwd())
+
+    def do_mkdir(self, path):
+        self.fresh()
+        p, name = self.place(path)
+        if not name:
+            raise Error("ya existe: " + path)
+        self.fat.make_dir(p[-1], name)
+
+    def do_rm(self, *paths):
+        self.fresh()
+        for path in paths:
+            p = self.walk(path)
+            if len(p) == 1 or p[-1].clus in (x.clus for x in self.path if x.is_dir) and p[-1].is_dir:
+                raise Error("no se puede borrar la carpeta actual")
+            if self.confirm("borrar %s (%s)? s/n " % (
+                    p[-1].name, "carpeta" if p[-1].is_dir else human(p[-1].size))):
+                self.fat.delete(p[-2], p[-1])
+
+    @staticmethod
+    def confirm(text):
+        try:
+            return input("  " + text).strip().lower() in ("s", "si")
+        except EOFError:                # nadie que conteste
+            return False
+
+    def replace(self, name, where):
+        return self.confirm("ya existe en %s: %s. Reemplazarlo? s/n " % (where, name))
+
+    def do_mv(self, src, dst):
+        self.fresh()
+        p = self.walk(src)
+        if len(p) == 1:
+            raise Error("no se puede mover la carpeta principal")
+        to, name = self.place(dst)
+        same = to[-1] if name is None else None
+        leaf = dst.replace("\\", "/").rstrip("/").rpartition("/")[2]
+        if same is p[-1]:                   # una carpeta: solo mayusculas
+            to, name = to[:-1], leaf
+        elif name and name.lower() == p[-1].name.lower():
+            name = leaf
+        self.fat.move(p[-2], p[-1], to, name)
 
     def do_undo(self):
         self.writable()
         self.path = self.path[:1]
         self.fat.undo()
-        self.say("  listo: la tarjeta quedo como antes de la ultima subida")
+        self.say("  listo: la tarjeta quedo como antes del ultimo cambio")
 
     def writable(self):
         """Un servidor de solo lectura en la SD se cambia por el cable."""
@@ -790,7 +1007,7 @@ class Shell:
     def run(self, args):
         if not args:
             return
-        cmd = {"dir": "ls", "bajar": "get", "subir": "put", "deshacer": "undo"}.get(args[0].lower(), args[0].lower())
+        cmd = {"dir": "ls", "bajar": "get", "subir": "put", "deshacer": "undo", "rmdir": "rm"}.get(args[0].lower(), args[0].lower())
         fn = getattr(self, "do_" + cmd, None)
         if not fn:
             self.say(HELP)

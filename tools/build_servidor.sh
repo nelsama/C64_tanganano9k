@@ -11,9 +11,14 @@ for c in servidor ../menu/lib/sdcard; do
   cc65 -t c64 -Os -r -I ../menu -o "$OUT/$(basename $c).s" $c.c
   ca65 -t c64 -o "$OUT/$(basename $c).o" "$OUT/$(basename $c).s"
 done
+for c in fs shell; do                   # ASCII strings
+  cc65 -t none -Os -r -Cl -o "$OUT/$c.s" $c.c
+  ca65 -t none -o "$OUT/$c.o" "$OUT/$c.s"
+done
 for s in srv ../menu/lib/spi; do
   ca65 -t c64 -o "$OUT/$(basename $s).o" $s.s
 done
 ld65 -t c64 -m "$OUT/servidor.map" -o "$OUT/SERVIDOR.PRG" \
-  "$OUT"/{servidor,srv,sdcard,spi}.o c64.lib
+  "$OUT"/{servidor,srv,fs,shell,sdcard,spi}.o c64.lib
 ls -l "$OUT/SERVIDOR.PRG"
+grep -E "^(CODE|BSS) " "$OUT/servidor.map"   # BSS below $6000: see 'P'

@@ -10,3 +10,5 @@ src/c64/c64_roms_pkg.vhd
 
 # reference clone of the C64Nano sources (used parts are copied into src/c64)
 ext/
+
+__pycache__/

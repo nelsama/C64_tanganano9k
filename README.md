@@ -165,19 +165,27 @@ el mismo cable USB (115200), bajar archivos (unos 9 KB/s) y subirlos (unos
 ```
 bash tools/build_servidor.sh        # build/servidor/SERVIDOR.PRG, copiarlo a la SD
 python -m pip install pyserial
-python tools/c64sd.py COM3          # ls, cd, get, put, undo, pwd, exit
+python tools/c64sd.py COM3          # ls, cd, get, put, mkdir, rm, mv, undo, pwd, exit
 ```
 
 Con ventana: `python tools/c64sd_gui.py`, o doble clic en `Tarjeta SD del C64.bat`.
 El PC queda a la izquierda y la SD a la derecha, con botones para copiar,
-cancelar y deshacer. El C64 muestra en pantalla lo que está haciendo, con el
+cancelar, deshacer, crear carpetas, cambiar nombres, mover y borrar, y abajo un
+terminal del C64. El C64 muestra en pantalla lo que está haciendo, con el
 nombre del archivo y una barra de avance. Si el servidor de la SD es antiguo, el
 PC envía el nuevo por el cable (dura hasta S1).
 
-El C64 solo entrega sectores; las carpetas FAT16/FAT32 y los nombres largos los
+`SERVIDOR.PRG` atiende también cualquier terminal serie (PuTTY, 115200) con
+órdenes al estilo de Linux: `ls [-l]`, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `cp`,
+`mv`, `cat`, `run juego.prg`, `clear`, `exit` y `help`. Tab completa, la flecha
+arriba repite y Ctrl-C corta. Muestra y acepta nombres largos; los nombres nuevos
+son 8.3. Lo hecho en el terminal no se puede deshacer. COM3 lo usa un programa a
+la vez: PuTTY o la ventana, que ya trae el terminal.
+
+Para la ventana, el C64 solo entrega sectores; las carpetas FAT16/FAT32 y los nombres largos los
 interpreta el PC. Cada sector se comprueba con la CRC de la propia tarjeta. S1
-sale del servidor. Al subir no se reemplaza ningún archivo, y `undo` deshace la
-última subida (lo que había se anota en `~/.c64sd`). `tools/test_c64sd.py` prueba todo sin placa (6502 simulado).
+sale del servidor. Si un archivo ya existe, pregunta antes de reemplazarlo, y `undo` deshace el último
+cambio hecho desde el PC (lo que había se anota en `~/.c64sd`). `tools/test_c64sd.py` prueba todo sin placa (6502 simulado).
 
 ### Botones y conexiones
 

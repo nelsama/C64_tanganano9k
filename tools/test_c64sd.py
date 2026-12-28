@@ -1,8 +1,8 @@
 """Prueba SERVIDOR.PRG + c64sd.py sin placa: 6502 simulado (py65), SD por SPI y
 UART con sus tiempos. Tarjetas creadas con pyfatfs.
     python -m pip install py65 pyfatfs "setuptools<81"
-    bash tools/build_servidor.sh; python tools/test_c64sd.py [16|32|put16|put32]
-Las pruebas put revisan las tarjetas con fsck.fat, por WSL.
+    bash tools/build_servidor.sh; python tools/test_c64sd.py [16|32|put16|put32|sh16|sh32|cut16|cut32|ed16|ed32]
+Las pruebas put (PC) y sh (terminal) revisan las tarjetas con fsck.fat, por WSL.
 """
 import io, os, random, subprocess, sys, tempfile, time, hashlib
 from py65.devices.mpu6502 import MPU
@@ -14,10 +14,13 @@ PRG = open(c64sd.PRG, "rb").read()
 BYTE = 85                       # ciclos por byte del UART (PAL, el peor caso)
 
 
+class PowerCut(Exception): pass
+
+
 class Card:
     def __init__(self, img, sdhc=True):
         self.f, self.sdhc = open(img, "r+b"), sdhc
-        self.wr, self.writes, self.flip = None, 0, 0
+        self.wr, self.writes, self.flip, self.cut = None, 0, 0, None
         self.q, self.cmd, self.idle, self.acmd = [], [], True, 0
         self.reads, self.pend = 0, False
 
@@ -25,6 +28,7 @@ class Card:
         if self.wr is not None:         # token, 512 datos, CRC
             if self.wr or b == 0xFE: self.wr.append(b)
             if len(self.wr) == 515:
+                if self.writes == self.cut: raise PowerCut()
                 d = bytearray(self.wr[1:513]); self.writes += 1
                 if self.flip == self.writes: d[7] ^= 1      # la tarjeta guarda mal
                 self.f.seek(self.wa * 512 if self.sdhc else self.wa); self.f.write(d); self.f.flush()
@@ -66,6 +70,7 @@ class C64:
         m[0xE000:0xFFFA] = b"\x60" * (0xFFFA - 0xE000)
         self.rxq, self.rxb, self.rxf, self.overrun = [], 0, 0, 0
         self.txq, self.txend, self.spi, self.fast, self.spiend = [], 0, 0, 0, 0
+        self.ps, self.da = bytearray(0x400000), 0          # PSRAM die 1
         self.noise = 0; self.rnd = random.Random(1)
         self.cpu = MPU(memory=self, pc=0x80D)
         self.run(400000)
@@ -80,6 +85,7 @@ class C64:
         if a == 9: return self.rxf | (self.now < self.txend)
         if a == 0x0A: return 0x64
         if a == 0x0E: self.rxf = 0; return self.rxb
+        if a == 0x13: v = self.ps[self.da]; self.da += 1; return v
         return 0
 
     def __setitem__(self, a, v):
@@ -87,6 +93,10 @@ class C64:
         a &= 255
         if a == 1: self.spi = self.card.xfer(v); self.spiend = self.now + (3 if self.fast else 33)
         elif a == 3: self.fast = v & 1
+        elif a == 0x10: self.da = self.da & 0x3FFF00 | v
+        elif a == 0x11: self.da = self.da & 0x3F00FF | v << 8
+        elif a == 0x12: self.da = self.da & 0xFFFF | (v & 63) << 16
+        elif a == 0x13: self.ps[self.da] = v; self.da += 1
         elif a == 9:
             assert self.now >= self.txend, "byte pisado al enviar"
             self.txend = self.now + BYTE + 1
@@ -168,7 +178,7 @@ def tree(fat, d=None, pre=""):
 
 
 def check(ok, what):
-    print(("  OK   " if ok else "  MAL  ") + what)
+    print(("  OK   " if ok else "  MAL  ") + what, flush=True)
     if not ok: check.bad += 1
 check.bad = 0
 
@@ -176,7 +186,7 @@ check.bad = 0
 def wsl(*a, inp=None):
     for _ in range(3):                  # WSL a veces tarda en arrancar
         r = subprocess.run(["wsl.exe", "-e", *a], capture_output=True)
-        if b"W\0s\0l\0/" not in r.stdout + r.stderr: break
+        if r.stdout and b"W\0s\0l\0/" not in r.stdout + r.stderr: break
     return r.returncode, r.stdout.decode("utf8", "replace") + r.stderr.decode("utf8", "replace")
 
 
@@ -321,6 +331,8 @@ def put_tests(kind):
     sh.run(["get", "/juegos/pantalla.prg", os.path.join(tmp, "baja")])
     check("ARCHIVO ENVIADO" in screen(8) and screen(18).split() == ["RECIBIDOS:", str(rec + 1), "ENVIADOS:", "1"], "pantalla: contadores")
     check(link.retries == 0, "sin repeticiones hasta aqui")
+    sh.confirm = lambda q: True; pc2 = os.path.join(tmp, "v2.prg"); open(pc2, "wb").write(data[:5000]); sh.run(["put", pc2, "/juegos/otro.prg"])
+    check(b"".join(fat.read_file(sh.walk("/juegos/otro.prg")[-1])) == data[:5000], "reemplazar por el 6502")
     m.noise = .0003; card.flip = card.writes + 5; n = link.retries
     fat.write_file(sh.walk("/juegos")[-1], "RUIDO.BIN", data[:6000]); m.noise = 0
     check(link.retries > n, "ruido y una escritura mal guardada: %d repeticiones" % (link.retries - n))
@@ -332,7 +344,246 @@ def put_tests(kind):
     print("FALLOS: %d" % check.bad); return check.bad
 
 
+def edit_tests(ft):
+    """Crear, borrar, renombrar, mover y deshacer desde el PC."""
+    import shutil
+    tmp = tempfile.mkdtemp(prefix="c64ed_"); img = os.path.join(tmp, "t.img"); rnd = random.Random(3)
+    with open(img, "wb") as f: f.truncate(40 << 20)
+    rc, x = wsl("/usr/sbin/mkfs.fat", "-F", str(ft), "-s", "1" if ft == 32 else "4", lin(img)); assert rc == 0, x
+    files, dirs = {}, set(); undo = os.path.join(tmp, "undo")
+    dev = ImgDev(img); fat = Fat(dev); fat.undo_dir = undo; s = Shell(fat, io.StringIO()); s.confirm = lambda q: True
+    def state(path=img):
+        f = Fat(ImgDev(path)); shape(f); g, ds = {}, set()
+        def go(d, p):
+            for e in f.listdir(d):
+                if e.is_dir: ds.add(p + "/" + e.name); go(e, p + "/" + e.name)
+                else: g[p + "/" + e.name] = b"".join(f.read_file(e))
+        go(f.rootdir, ""); f.dev.f.close(); return g, ds
+    def ok(what): got = state(); check(got == (files, dirs), what + ("" if got == (files, dirs) else " %s %s" % (set(got[0]) ^ set(files), got[1] ^ dirs)))
+    def err(cmd, word):
+        n = dev.n
+        try: s.run(cmd); check(False, "%s: no aviso" % cmd)
+        except Error as e: check(word in str(e) and dev.n == n, "%s: %s" % (" ".join(cmd), e))
+    def put(p, d): fat.write_file(s.walk(os.path.dirname(p))[-1], os.path.basename(p), d); files[p] = d
+    def meta(path=img): return hashlib.md5(open(path, "rb").read(fat.data * 512)).digest()
+    s.run(["mkdir", "JUEGOS"]); s.run(["mkdir", "Una carpeta con nombre largo"]); s.run(["mkdir", "juegos/sub"]); dirs |= {"/JUEGOS", "/Una carpeta con nombre largo", "/JUEGOS/sub"}
+    ok("crear carpetas, tambien con nombre largo"); err(["mkdir", "juegos"], "existe"); err(["mkdir", "nada/x"], "no existe"); err(["mkdir", "a:b"], "no valido")
+    put("/A.PRG", rnd.randbytes(9000)); put("/Un archivo largo.d64", rnd.randbytes(5000)); put("/JUEGOS/B.PRG", b"b"); put("/VACIO.PRG", b"")
+    s.run(["mv", "a.prg", "C.PRG"]); files["/C.PRG"] = files.pop("/A.PRG"); ok("renombrar corto a corto")
+    s.run(["mv", "c.prg", "Ahora es un nombre largo.prg"]); files["/Ahora es un nombre largo.prg"] = files.pop("/C.PRG"); ok("corto a largo")
+    s.run(["mv", "ahora es un nombre largo.prg", "Otro nombre, todavia bastante mas largo que antes.prg"]); files["/Otro nombre, todavia bastante mas largo que antes.prg"] = files.pop("/Ahora es un nombre largo.prg"); ok("largo a mas largo")
+    s.run(["mv", "Un archivo largo.d64", "un ARCHIVO largo.d64"]); files["/un ARCHIVO largo.d64"] = files.pop("/Un archivo largo.d64"); ok("solo mayusculas")
+    s.run(["mv", "un archivo largo.d64", "juegos/sub"]); files["/JUEGOS/sub/un ARCHIVO largo.d64"] = files.pop("/un ARCHIVO largo.d64"); ok("mover con nombre largo")
+    s.run(["mv", "juegos/sub", "Una carpeta con nombre largo/SUB2"]); files["/Una carpeta con nombre largo/SUB2/un ARCHIVO largo.d64"] = files.pop("/JUEGOS/sub/un ARCHIVO largo.d64"); dirs -= {"/JUEGOS/sub"}; dirs |= {"/Una carpeta con nombre largo/SUB2"}; ok("mover una carpeta con otro nombre")
+    s.run(["mv", "juegos", "Mis juegos"]); dirs -= {"/JUEGOS"}; dirs |= {"/Mis juegos"}; files["/Mis juegos/B.PRG"] = files.pop("/JUEGOS/B.PRG"); ok("renombrar una carpeta")
+    s.run(["mv", "mis juegos", "MIS juegos"]); s.run(["mv", "mis juegos", "Mis juegos"]); ok("carpeta, solo mayusculas")
+    err(["mv", "Una carpeta con nombre largo", "Una carpeta con nombre largo/sub2"], "dentro de si misma"); err(["mv", "vacio.prg", "mis juegos/b.prg"], "ya existe"); err(["rm", "Mis juegos"], "no esta vacia"); err(["rm", "nada"], "no existe")
+    rc, x = fsck(img)[img]; check(rc == 0, "fsck.fat: ningun problema" + ("" if rc == 0 else x))
+    # reemplazar
+    loc = os.path.join(tmp, "Otro.bin"); big = "/Otro nombre, todavia bastante mas largo que antes.prg"
+    def rep(p, d):
+        open(loc, "wb").write(d); h, was = meta(), files[p]; s.run(["put", loc, p.lower()]); files[p] = d; ok("reemplazar %s: de %d a %d bytes" % (p[-12:], len(was), len(d)))
+        rc, x = fsck(img)[img]; check(rc == 0, "  fsck.fat" + ("" if rc == 0 else x)); s.run(["undo"]); files[p] = was; ok("  deshecho"); check(meta() == h, "  tabla identica"); s.run(["put", loc, p]); files[p] = d; ok("  otra vez")
+    for p, n in ((big, 30000), (big, 700), (big, 0), (big, 9000), ("/VACIO.PRG", 3000), ("/VACIO.PRG", 0), ("/Mis juegos/B.PRG", 600)): rep(p, rnd.randbytes(n))
+    s.confirm = lambda q: False; err(["put", loc, big], "no lo reemplazo"); s.confirm = lambda q: True; ok("si dice que no, queda igual")
+    err(["put", loc, "/VACIO.PRG/x.prg"], "no es una carpeta"); open(loc, "wb").write(bytes(45 << 20)); err(["put", loc, big], "espacio"); ok("sin espacio: queda el viejo")
+    # deshacer
+    h = meta(); s.run(["rm", "Otro nombre, todavia bastante mas largo que antes.prg"]); k = "/Otro nombre, todavia bastante mas largo que antes.prg"; d = files.pop(k); ok("borrar")
+    rc, x = fsck(img)[img]; check(rc == 0, "fsck.fat despues de borrar"); s.run(["undo"]); files[k] = d; ok("recuperar lo borrado"); check(meta() == h, "tabla identica")
+    for c in (["mkdir", "nueva"], ["mv", "vacio.prg", "Un nombre muy pero muy largo.prg"], ["mv", "mis juegos", "Una carpeta con nombre largo"]):
+        s.run(c); check(state() != (files, dirs), " ".join(c)); s.run(["undo"]); ok("  deshecho"); check(meta() == h, "  tabla identica")
+    fat.group = True; fat.log = None; s.run(["rm", "vacio.prg", "mis juegos/b.prg", "Otro nombre, todavia bastante mas largo que antes.prg"]); fat.group = False
+    check(len(state()[0]) == len(files) - 3, "borrar varios"); s.run(["undo"]); ok("recuperarlos juntos"); check(meta() == h, "tabla identica")
+    s.run(["rm", k]); files.pop(k); fat.write_file(fat.rootdir, "NUEVO.BIN", b"x" * 9000); files["/NUEVO.BIN"] = b"x" * 9000; s.run(["undo"]); files.pop("/NUEVO.BIN"); ok("deshacer una subida posterior")
+    try: s.run(["undo"]); check(state() == (files, dirs), "undo mas atras")
+    except Error as e: check(True, "lo borrado antes de una subida ya no se recupera: " + str(e))
+    ok("y no se restauro nada danado")
+    for i in range(40): put("/Mis juegos/Relleno con nombre largo %02d.prg" % i, b"r")
+    ok("carpeta grande"); dev.f.close()
+    # cortes
+    bad = pts = un = 0; serious = set()
+    A = "Mis juegos/Relleno con nombre largo 07.prg"
+    new = rnd.randbytes(7000); open(loc, "wb").write(new)
+    for c in (["put", loc, "/Mis juegos/B.PRG"], ["put", loc, "/VACIO.PRG"], ["mkdir", "Carpeta nueva con nombre largo"], ["rm", "Una carpeta con nombre largo/sub2/un archivo largo.d64"], ["mv", A, "/"], ["mv", A, "Mis juegos/corto.prg"],
+              ["mv", A, "Mis juegos/Relleno con otro nombre bastante mas largo que el anterior 07.prg"], ["mv", "Una carpeta con nombre largo/sub2", "Mis juegos"], ["mkdir", "mis juegos/x1"]):
+        k = 0
+        while True:
+            cut = os.path.join(tmp, "cut.img"); shutil.copyfile(img, cut); d = ImgDev(cut, k); f = Fat(d); f.undo_dir = os.path.join(tmp, "u%d" % pts); q = Shell(f, io.StringIO()); q.confirm = lambda _: True; full = False
+            try: q.run(c); full = True
+            except Error as e: assert "corte" in str(e), (c, e)
+            d.f.close(); g = Fat(ImgDev(cut)); now = {p: b"".join(g.read_file(e)) for p, e in tree(g)}; g.dev.f.close()
+            want = sorted(files.values()) if c[0] != "rm" else sorted(v for p, v in files.items() if "sub2" not in p.lower())
+            have = list(now.values()); okk = True
+            if c[0] == "put": want = sorted(v for p, v in files.items() if p != c[2]); okk = set(now) == set(files) and now[c[2]] in (files[c[2]], new) and (not full or now[c[2]] == new)
+            for v in want:
+                if v in have: have.remove(v)
+                else: okk = False
+            bad += not okk; pts += 1
+            if not okk: print("   corte malo:", c, k)
+            if (k % 3 == 0 or full) and c[0] != "mv": serious |= {(c[0], l) for l in serious_in(fsck(cut)[cut][1]) if "appear to be intact" not in l}
+            if full: r, x = fsck(cut)[cut]; bad += r != 0; r and print(c, x)
+            if os.path.isdir(f.undo_dir):
+                g = Fat(ImgDev(cut)); g.undo_dir = f.undo_dir; g.undo(); g.dev.f.close(); un += 1; okk = state(cut) == (files, dirs) and meta(cut) == meta(); bad += not okk
+                if not okk: print("   mal deshecho:", c, k)
+            k += 1
+            if full: break
+    check(not bad, "corte en cada escritura: ningun archivo perdido (%d puntos)" % pts); check(un and not bad, "deshacer desde cada corte: todo como antes (%d veces)" % un)
+    check(not serious, "fsck.fat en los cortes" + "".join("\n    %s %s" % x for x in serious))
+    print("FALLOS: %d" % check.bad); return check.bad
+
+
+class Term:
+    """Una persona en un terminal."""
+    def __init__(self, m): self.m, self.pre = m, "$ "
+
+    def text(self, s, secs=30, end=None):
+        m, out = self.m, b""
+        m.write(s.encode()); lim = m.now + int(secs * 985248); end = (end or self.pre).encode()
+        n = len(m.rxq)
+        while m.now < lim:
+            m.step()
+            if m.txq:
+                out += bytes(m.txq); m.txq.clear()
+                if not m.rxq and out.endswith(end): break
+        else: raise AssertionError("sin respuesta a %r: %r" % (s, out[-200:]))
+        return out.decode("utf8", "replace")
+
+    def cmd(self, s, **k):
+        """La respuesta, sin el eco ni el prompt."""
+        o = self.text(s + "\r", **k)
+        assert o.startswith(s + "\r\n"), (s, o)
+        return o[len(s) + 2:].rsplit("c64:", 1)[0].strip()
+
+    def rm(self, s):
+        self.text("rm " + s + "\r", end="s/n "); return self.text("s")
+
+
+def clone(m, img):
+    c = C64.__new__(C64); c.__dict__.update(m.__dict__)
+    c.mem, c.ps, c.rxq, c.txq = bytearray(m.mem), m.ps, [], []
+    k = Card(img, m.card.sdhc); k.idle = False; c.card = k
+    c.cpu = MPU(memory=c, pc=m.cpu.pc)
+    for r in ("a", "x", "y", "sp", "p", "processorCycles"): setattr(c.cpu, r, getattr(m.cpu, r))
+    return c
+
+
+def cut_tests(m, t, img, tmp, files, ft):
+    import shutil
+    bad = pts = 0; worst = set()
+    prep = {"rm": "rm juego.prg", "cp": "cp juego.prg mas", "mv": "mv juego.prg mas", "mkdir": "mkdir nueva", "mvd": "mv mas llena", "ren": "mv juego.prg cambiado.prg"}
+    if ft == 32: prep["crece"] = None
+    for name, line in prep.items():
+        k = 0
+        if name == "crece":                             # justo al agrandar la carpeta
+            f = Fat(ImgDev(img)); d = [e for e in f.listdir(f.rootdir) if e.name == "MAS"][0]; f.dev.f.close()
+            for i in range(13): t.cmd("cp texto.txt mas/z%d.txt" % i); files["/MAS/Z%d.TXT" % i] = files["/TEXTO.TXT"]
+            line = "cp texto.txt mas/z99.txt"
+        while True:
+            cut = os.path.join(tmp, "cut.img"); shutil.copyfile(img, cut); c = clone(m, cut); c.card.cut = k; u = Term(c); full = False
+            try:
+                if name == "rm": u.rm("juego.prg")
+                else: r = u.cmd(line); assert r == "", (line, r)
+                full = True
+            except PowerCut: pass
+            c.card.f.close(); f = Fat(ImgDev(cut)); g = {p: b"".join(f.read_file(e)) for p, e in tree(f)}; f.dev.f.close()
+            base = {p: d for p, d in files.items() if not (p == "/JUEGO.PRG" or (name == "mvd" and p.startswith("/MAS/")))}
+            ok = all(g.get(p) == d for p, d in base.items())
+            if name in ("mv", "ren", "mvd"):            # el movido: en alguno de los dos lugares, entero
+                src = {p: d for p, d in files.items() if p not in base}
+                for p, d in src.items():
+                    q = {"mv": "/MAS/JUEGO.PRG", "ren": "/CAMBIADO.PRG", "mvd": "/LLENA" + p}[name]
+                    ok = ok and d in (g.get(p), g.get(q))
+            elif name != "rm": ok = ok and g.get("/JUEGO.PRG") == files["/JUEGO.PRG"]
+            pts += 1; bad += not ok
+            if not ok: print("   corte malo:", name, k)
+            if not full and k % 4 == 0 or full: worst |= {(name, l.strip()) for l in serious_in(fsck(cut)[cut][1]) if "appear to be intact" not in l}
+            k += 1
+            if full: break
+    check(not bad, "corte de energia en cada escritura: ningun archivo perdido (%d puntos)" % pts)
+    worst = {w for w in worst if w[0] not in ("mv", "mvd")}
+    check(not worst, "fsck.fat en los cortes" + "".join("\n     %s: %s" % w for w in sorted(worst)[:8]))
+    print("FALLOS: %d" % check.bad); return check.bad
+
+
+def sh_tests(kind):
+    import shutil
+    tmp = tempfile.mkdtemp(prefix="c64sh_"); img = os.path.join(tmp, "t.img"); rnd = random.Random(9)
+    ft = int(kind[-2:]); cuts = kind[:3] == "cut"
+    if ft == 16: files = make(img, 16, 32, False)
+    else:
+        with open(img, "wb") as f: f.truncate(40 << 20)
+        rc, t = wsl("/usr/sbin/mkfs.fat", "-F", "32", "-s", "1", lin(img)); assert rc == 0, t
+        files = {}
+    wsl("/usr/sbin/fsck.fat", "-a", lin(img))
+    dev = ImgDev(img); fat = Fat(dev); s = Shell(fat, io.StringIO())
+    def seed(where, name, d):
+        fat.write_file(s.walk(where)[-1], name, d); files[(where if where != "/" else "") + "/" + name] = d
+    psize = 9000 if ft == 16 else 3000
+    big = rnd.randbytes(21000 if ft == 16 else 6000)
+    seed("/", "JUEGO.PRG", b"\x01\x08" + big[:psize]); seed("/", "Un juego con nombre largo.prg", big)
+    seed("/", "TEXTO.TXT", b"hola\nmundo\r\n"); seed("/", "Ñandú.d64", big[:700])
+    dev.f.close()
+    m = C64(Card(img)); t = Term(m); m.run(100000)
+    def disk():
+        f = Fat(ImgDev(img)); g = dict(tree(f)); shape(f); r = {p: b"".join(f.read_file(e)) for p, e in g.items()}; f.dev.f.close(); return r
+    def dirs():
+        f = Fat(ImgDev(img)); out = set()
+        def go(d, p):
+            for e in f.listdir(d):
+                if e.is_dir: out.add(p + "/" + e.name); go(e, p + "/" + e.name)
+        go(f.rootdir, ""); f.dev.f.close(); return out
+    def same(what): d = disk(); check(d == files, what + ("" if d == files else " %s" % (set(d) ^ set(files)))); 
+    o = t.text("\r"); check("SD del C64" in o and o.endswith("c64:/$ "), "saludo y prompt")
+    if cuts:
+        t.cmd("mkdir mas"); t.cmd("mkdir mas/sub"); t.cmd("cp juego.prg mas/sub/otro.prg"); files["/MAS/SUB/OTRO.PRG"] = files["/JUEGO.PRG"]; t.cmd("mkdir llena"); same("preparado")
+        return cut_tests(m, t, img, tmp, files, ft)
+    o = t.cmd("ls"); check("Un juego con nombre largo.prg" in o and "Ñandú.d64" in o, "ls con nombres largos y acentos")
+    o = t.cmd("ls -l"); check("%d  " % (psize + 2) in o and "archivos" in o and "TEXTO.TXT" in o, "ls -l")
+    check(t.cmd("cat texto.txt") == "hola\r\nmundo", "cat"); check("no existe" in t.cmd("cat nada.txt"), "cat de algo que no existe")
+    check(t.cmd("mkdir varios") == "" and "/VARIOS" in dirs(), "mkdir"); check("ya existe" in t.cmd("mkdir VARIOS"), "mkdir repetido")
+    check(t.cmd("mkdir varios/sub") == "" and "/VARIOS/SUB" in dirs(), "mkdir dentro de otra")
+    check("nombre no valido" in t.cmd("mkdir nombrelargo"), "mkdir con nombre largo: avisa")
+    check(t.cmd("cd varios/sub") == "" and t.cmd("pwd") == "/VARIOS/SUB", "cd y pwd"); t.cmd("cd ../.."); check(t.cmd("pwd") == "/", "cd ../..")
+    check(t.cmd('cp "un juego con nombre largo.prg" varios') == "", "cp"); files["/VARIOS/Un juego con nombre largo.prg"] = big; same("cp conserva el nombre largo y los datos")
+    check(t.cmd("cp juego.prg varios/otro.prg") == "", "cp con otro nombre"); files["/VARIOS/OTRO.PRG"] = files["/JUEGO.PRG"]
+    check("ya existe" in t.cmd("cp juego.prg varios/otro.prg"), "cp no reemplaza"); same("copias")
+    check(t.cmd("mv varios/otro.prg varios/sub") == "", "mv a otra carpeta"); files["/VARIOS/SUB/OTRO.PRG"] = files.pop("/VARIOS/OTRO.PRG"); same("mv")
+    check(t.cmd('mv "Un juego con nombre largo.prg" corto.prg') == "", "mv cambia el nombre"); files["/CORTO.PRG"] = files.pop("/Un juego con nombre largo.prg"); same("nombre nuevo")
+    check("ya existe" in t.cmd("mv corto.prg juego.prg"), "mv no reemplaza"); check("dentro de si misma" in t.cmd("mv varios varios/sub"), "mv de una carpeta dentro de si misma")
+    t.cmd("mkdir mas"); t.cmd("cd varios"); check(t.cmd("mv ../varios/sub ../mas") == "", "mv de una carpeta")
+    files["/MAS/SUB/OTRO.PRG"] = files.pop("/VARIOS/SUB/OTRO.PRG"); same("carpeta movida"); t.cmd("cd /mas/sub"); t.cmd("cd .."); check(t.cmd("pwd") == "/MAS", "su .. es la carpeta nueva"); t.cmd("cd /")
+    check("no esta vacia" in t.cmd("rmdir mas"), "rmdir de una carpeta con cosas"); check("es una carpeta" in t.cmd("rm mas"), "rm no borra carpetas")
+    t.text("rm corto.prg\r", end="s/n "); t.text("n"); same("rm y responder n: no borra")
+    t.rm("corto.prg"); del files["/CORTO.PRG"]; same("rm"); t.rm('"varios/un juego con nombre largo.prg"'); del files["/VARIOS/Un juego con nombre largo.prg"]; same("rm con nombre largo")
+    check(t.cmd("rmdir varios") == "" and "/VARIOS" not in dirs(), "rmdir"); check("orden no encontrada" in t.cmd("format"), "orden desconocida")
+    # carpeta que crece
+    t.cmd("mkdir llena"); t.cmd("cd llena"); n = 20 if ft == 32 else 70
+    for i in range(n): t.cmd("cp ../texto.txt a%d.txt" % i); files["/LLENA/A%d.TXT" % i] = files["/TEXTO.TXT"]
+    same("carpeta que crece, %d archivos" % n); t.cmd("cd /")
+    rc, x = fsck(img)[img]; check(rc == 0, "fsck.fat: ningun problema" + ("" if rc == 0 else x))
+    # edicion
+    o = t.text("cat te\t", end="TEXTO.TXT "); check(True, "Tab completa"); check("mundo" in t.text("\r"), "y se ejecuta")
+    o = t.text("cd ll\t", end="LLENA/"); t.text("\r"); check(t.cmd("pwd") == "/LLENA", "Tab con carpetas"); t.cmd("cd /")
+    o = t.text("cat Ñ\t", end='andú.d64 '); t.text("\x03"); check(True, "Tab con acentos")
+    o = t.text("\x1b[A", end="cd /"); t.text("\x1b[A", end="pwd"); check("/" in t.text("\r"), "flecha arriba")
+    t.text("pwdxx\x7f\x7f", end="\b \b"); check("\r\n/\r\n" in t.text("\r"), "borrar letras")
+    o = t.text("pwd\rcat texto.txt\r", end="mundo\r\n\r\nc64:/$ "); check("hola" in o, "pegar dos lineas")
+    # la ventana en medio
+    c64sd.time.sleep = lambda x: m.run(int(x * 985248)); link = Link(m); check(link.start() == c64sd.SERVER and link.read(0) == ImgDev(img).read(0), "la ventana se conecta despues")
+    f = Fat(link); f.write_file(f.rootdir, "DESDEPC.TXT", b"pc\n"); files["/DESDEPC.TXT"] = b"pc\n"
+    m.run(100000); m.txq.clear(); check(t.cmd("cat desdepc.txt") == "pc", "y el terminal ve lo que subio"); check(m.overrun == 0, "ningun byte perdido")
+    # run
+    m.mem[0xA533] = m.mem[0xA660] = 0x60               # BASIC, que aqui no esta: RTS
+    x = t.text("run juego.prg\r", end="menu\r\n"); lim = m.now + 3000000
+    while m.cpu.pc != 0xA474 and m.now < lim: m.step()
+    check(m.cpu.pc == 0xA474 and m.mem[0x801:0x801 + psize] == big[:psize] and m.mem[0xC6] == 4 and m.mem[0x2D] | m.mem[0x2E] << 8 == 0x801 + psize, "run carga el programa y escribe RUN")
+    rc, x = fsck(img)[img]; check(rc == 0, "fsck.fat al final" + ("" if rc == 0 else x))
+    print("FALLOS: %d" % check.bad); return check.bad
+
+
 def main():
+    if sys.argv[1:] and sys.argv[1][:2] in ("sh", "cu"): return sh_tests(sys.argv[1])
+    if sys.argv[1:] and sys.argv[1].startswith("ed"): return edit_tests(int(sys.argv[1][2:]))
     if sys.argv[1:] and sys.argv[1].startswith("put"): return put_tests(sys.argv[1])
     tmp = tempfile.mkdtemp(prefix="c64sd_")
     for ftype, mb, mbr, sdhc in ((16, 32, False, False), (32, 64, True, True)):
@@ -355,6 +606,7 @@ def main():
         check(open(out, "rb").read() == files["/JUEGOS/DISCOS/SONIC.D64"], "get")
         try: sh.run(["get", "sonic.d64", out]); check(False, "no reemplaza")
         except Error: check(True, "no reemplaza un archivo del PC")
+        open(out, "wb").write(b"viejo"); sh.confirm = lambda q: True; sh.run(["get", "sonic.d64", out]); check(open(out, "rb").read() == files["/JUEGOS/DISCOS/SONIC.D64"], "salvo que se acepte")
         m.noise = .0005; n = link.retries
         e = sh.walk("/juegos/pacman.crt")[-1]
         check(b"".join(sh.fat.read_file(e)) + b"".join(sh.fat.read_file(big)) ==
