@@ -96,3 +96,9 @@ IO_LOC "uart_tx" 17;
 IO_PORT "uart_tx" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
 IO_LOC "uart_rx" 18;
 IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// Genesis pad SELECT, and RECONFIG_N to leave the core
+IO_LOC "joy_sel" 41;
+IO_PORT "joy_sel" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC "reconfig_n" 9;
+IO_PORT "reconfig_n" IO_TYPE=LVCMOS18 PULL_MODE=UP;

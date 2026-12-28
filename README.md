@@ -1,5 +1,7 @@
 # Commodore 64 en Tang Nano 9K
 
+Versión **1.0.0** (mando Sega Genesis).
+
 Commodore 64 PAL y NTSC (se elige desde el menú) para la **Sipeed Tang Nano 9K** (Gowin GW1NR-LV9QN88PC6/I5).
 Tiene salida HDMI con audio y usa la PSRAM integrada como memoria. Las ROMs
 van dentro del bitstream (BSRAM usada como ROM), así que la flash SPI de la
@@ -23,19 +25,18 @@ placa queda libre para otras aplicaciones. Está basado en FPGA64 / C64Nano.
 | E/S | 2 x CIA 6526 de C64Nano |
 | Memoria | PSRAM integrada: 64 KB de RAM. ROMs (20 KB) en BSRAM dentro del bitstream |
 | Teclado | Terminal serie por el USB de la placa (115200 8N1) |
-| Joystick | Puerto 2 (o 1, tecla J del menú), con segundo botón por POTX |
+| Joystick | Mando Sega Genesis de 6 botones (o joystick de Atari), puerto 2 (o 1, tecla J del menú), segundo botón por POTX |
 | Menú | Cartucho de 16 KB en BSRAM: navega la microSD (FAT16/FAT32), carga `.PRG` y `.CRT`, abre `.D64` / `.D81` |
 | Modo disco | Tras arrancar un programa de un `.D64` / `.D81`, `LOAD` al dispositivo 8 lee de esa imagen (juegos multiparte) |
 | Cartuchos | Normal 8K/16K/Ultimax, Ocean, C64GS/System 3, Magic Desk, EasyFlash; imagen en el segundo chip de PSRAM |
 | EasyFlash | Chips de flash emulados para EAPI: las partidas se guardan en `EFSAVES.DAT` de la SD |
 | REU | 1750 de 512 KB (`src/c64/reu_lite.v`) en el segundo chip de PSRAM: STASH, FETCH, SWAP, VERIFY, autoload, IRQ, disparo por `$FF00`. Activa mientras corre un programa (no en el menú ni con un `.CRT`) |
 
-Uso de la FPGA: 8572 / 8640 de lógica (100 %), 26 / 26 BSRAM (22 de ellas las
-ROMs y el menú), 4319 / 4320 CLS: **llena, no cabe nada más**. Cumple tiempos
-con la opción de colocación 2 de Gowin (el reloj del C64, 32,4 MHz en NTSC, llega a
-35 MHz). Sin
-emulación del lápiz óptico del VIC. NetSID (`src/sound/netsid`) queda como SID
-alternativo más pequeño (~1200 de lógica menos), no se compila.
+Uso de la FPGA: 8555 / 8640 de lógica, 26 / 26 BSRAM (22 de ellas las
+ROMs y el menú), 4318 / 4320 CLS: **llena, no cabe nada más**. Cumple tiempos
+con la opción de colocación 2 de Gowin, salvo el reset de los serializadores
+HDMI, que ya salía así. Sin emulación del lápiz óptico del VIC. NetSID
+(`src/sound/netsid`) queda como SID alternativo más pequeño, no se compila.
 
 Sin disquetera emulada (sí LOAD desde imágenes y puerto IEC para una real),
 ni casete; ver
@@ -98,6 +99,27 @@ liberan 12 BSRAM. La imagen se genera con `tools/make_flash.py` y se graba
 con *exFlash C Bin Erase, Program*.
 
 ## Uso
+
+### Mando Sega Genesis
+
+El mando va al DB9 de siempre más SELECT (pin 7 del DB9) al pin 41 de la placa.
+
+| Mando | En el juego |
+|---|---|
+| Cruceta | joystick |
+| **B** | disparo |
+| **C** | segundo botón (POTX) |
+| **A** | arriba (saltar) |
+| **Start** | `SPACE` (en el menú, carga) |
+| **Y** | `RETURN` |
+| **Y + Start** | `RUN/STOP` |
+| **Z** | abre o cierra el teclado en pantalla |
+| **X** (0,4 s) | menú (como S1) |
+| **Y + Z** (2 s) | salir del núcleo (vuelve a cargar la flash interna) |
+
+El teclado en pantalla es una sola casilla: izquierda y derecha recorren
+`F1 F3 F5 F7 1 2 Y N` y **B** pulsa la tecla. El segundo botón se lee igual en
+los dos puertos.
 
 ### Menú
 
@@ -193,8 +215,10 @@ cambio hecho desde el PC (lo que había se anota en `~/.c64sd`). `tools/test_c64
 |---|---|
 | Reset | S1, o pulsador externo entre el pin 86 y GND (banco de 1,8 V) |
 | RESTORE | S2 |
-| Joystick arriba / abajo / izquierda / derecha / disparo | 30 / 33 / 34 / 40 / 29 |
-| Segundo botón del joystick (POTX) | 35 |
+| Mando: arriba / abajo / izquierda / derecha (DB9 1-4) | 30 / 33 / 34 / 40 |
+| Mando: DB9 pin 6 / pin 9 | 29 / 35 |
+| Mando: SELECT (DB9 pin 7) | 41 |
+| `RECONFIG_N` (salir del núcleo) | 9 |
 | microSD (SCK / CMD / CS / DAT0) | 36 / 37 / 38 / 39 (zócalo de la placa) |
 | Bus IEC de la disquetera: ATN / CLK / DATA / RESET | 25 / 26 / 27 / 28 (drenador abierto, con adaptador de nivel) |
 | Audio PWM izquierdo / derecho (mono) | 77 / 76 |

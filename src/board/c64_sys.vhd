@@ -85,6 +85,8 @@ entity c64_sys is
     sd_miso     : in    std_logic;
 
     joy_up, joy_down, joy_left, joy_right, joy_fire : in std_logic;
+    joy_sel     : out   std_logic;      -- Genesis SELECT (DB9 pin 7)
+    reconfig_n  : out   std_logic;      -- low: the FPGA reloads its own flash
     joy_fire2   : in    std_logic;      -- second button (POTX), active low
 
     audio_l     : out   std_logic;
@@ -137,6 +139,30 @@ architecture rtl of c64_sys is
   signal kbd_stb   : std_logic;
   signal joy       : std_logic_vector(6 downto 0);
   signal freeze_key : std_logic;
+
+  component c64_pad
+    port (
+      clk : in std_logic;
+      pin_up, pin_down, pin_left, pin_right, pin_6, pin_9 : in std_logic;
+      sel : out std_logic;
+      ukey : in std_logic_vector(5 downto 0);
+      uon, ushift : in std_logic;
+      kcode : out std_logic_vector(5 downto 0);
+      kon, kshift : out std_logic;
+      joy : out std_logic_vector(4 downto 0);
+      menu, leave : out std_logic;
+      fire2 : out std_logic;
+      tick : out std_logic;
+      kb_open : out std_logic;
+      kb_idx : out std_logic_vector(2 downto 0));
+  end component;
+  signal uart_key  : std_logic_vector(5 downto 0);
+  signal uart_on, uart_shift : std_logic;
+  signal pad_joy   : std_logic_vector(4 downto 0);
+  signal pad_menu, pad_leave, kb_open : std_logic;
+  signal kb_idx    : std_logic_vector(2 downto 0);
+  signal pad_tick  : std_logic;
+  signal pad_fire2 : std_logic;
 
   -- cartridge port: menu cartridge and $DE00 I/O (c64_io)
   signal c64_reset : std_logic;              -- hard: power, loader, S1
@@ -220,7 +246,7 @@ begin
       ld_rst   <= '1';
       c64_rstn <= '0';
     elsif rising_edge(clk32) then
-      btn_s <= btn_s(0) & btn_s1_n;
+      btn_s <= btn_s(0) & (btn_s1_n and not pad_menu);
       if por_cnt /= 255 then
         por_cnt <= por_cnt + 1;
       end if;
@@ -275,8 +301,16 @@ begin
 
   ---------------------------------------------------------------- C64
   -- joystick in port 2 (CIA1 PA): bit 0 up, 1 down, 2 left, 3 right, 4 fire
-  joy <= "00" & (not joy_fire) & (not joy_right) & (not joy_left)
-               & (not joy_down) & (not joy_up);
+  u_pad : c64_pad
+    port map (clk => clk32, pin_up => joy_up, pin_down => joy_down,
+              pin_left => joy_left, pin_right => joy_right, pin_6 => joy_fire,
+              pin_9 => joy_fire2, sel => joy_sel,
+              ukey => uart_key, uon => uart_on, ushift => uart_shift,
+              kcode => usb_key(5 downto 0), kon => kbd_stb, kshift => usb_key(6),
+              joy => pad_joy, menu => pad_menu, leave => pad_leave,
+              kb_open => kb_open, kb_idx => kb_idx, tick => pad_tick, fire2 => pad_fire2);
+  reconfig_n <= '0' when pad_leave = '1' else 'Z';
+  joy <= "00" & pad_joy;
 
   process(clk32)
   begin
@@ -290,11 +324,11 @@ begin
   joy_p1 <= joy when joy_swap = '1' else (others => '0');
   joy_p2 <= (others => '0') when joy_swap = '1' else joy;
 
-  -- POT lines (the core reads them inverted: x"00" = nothing connected,
-  -- SID $FF). Second fire button on POTX of the joystick's port: pressed
-  -- reads $00, as the 2-button joysticks / adapters of modern games.
-  pot_p2 <= x"FF" when joy_fire2 = '0' and joy_swap = '0' else x"00";
-  pot_p1 <= x"FF" when joy_fire2 = '0' and joy_swap = '1' else x"00";
+  -- POT lines (the core reads them inverted: x"00" = nothing connected).
+  -- Second button (C of the pad) on POTX, the same on both ports: picking the
+  -- joystick's port costs logic the chip does not have
+  pot_p2 <= (others => pad_fire2);
+  pot_p1 <= (others => pad_fire2);
 
   -- IEC bus: no external drive is ever used (disks come from the SD card
   -- through the disk-mode LOAD). The pins float and the weak pull-ups let
@@ -458,8 +492,8 @@ begin
 
   u_kbd : entity work.uart_c64key
     generic map (CLK_HZ => UART_HZ, BAUD => 115200)
-    port map (clk => clk32, rx => uart_rx,
-              key_code => usb_key(5 downto 0), key_on => kbd_stb, key_shift => usb_key(6),
+    port map (clk => clk32, rx => uart_rx, tick => pad_tick,
+              key_code => uart_key, key_on => uart_on, key_shift => uart_shift,
               rx_data => rx_data, rx_valid => rx_valid);
   usb_key(7) <= '0';
 
@@ -571,6 +605,7 @@ begin
       ntsc => ntsc,
       clk32 => clk32, pix_ena => pix_ena, color => vic_color,
       hblank => hblank, vblank => vblank,
+      kb_open => kb_open, kb_idx => kb_idx,
       clk_pix => clk_pix, hdmi_rgb => rgb, hdmi_hs => hs, hdmi_vs => vs,
       hdmi_de => de, h_cnt => hcnt, v_cnt => vcnt, locked => vlock);
 

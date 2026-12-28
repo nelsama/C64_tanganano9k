@@ -44,6 +44,8 @@
 #define K_RETURN    13
 #define K_STOP      3
 
+#define VERSION     "1.0.0"
+
 extern unsigned char k_getin(void);
 extern void run_program(unsigned end, unsigned char flags);
 extern void run_basic(void);
@@ -303,10 +305,10 @@ static void header(void)
     VIC_BORDER = 0;
     VIC_BG = 0;
     clear_rows(0, 24);
-    put(0, 0, "C64 TN9K", 13);
+    put(0, 0, "C64 V" VERSION, 13);
     draw_bar();
-    put(22, 0, "RETURN/DISPARO CARGA   RUN/STOP BASIC", 12);
-    put(23, 0, "ARRIBA: VIDEO Y PUERTO", 12);
+    put(22, 0, "B/START CARGA Z TECLAS X MENU", 12);
+    put(23, 0, "ARRIBA: VIDEO/JOY Y+Z SALIR", 12);
 }
 
 static void open_dir(uint32_t clus)
@@ -370,6 +372,7 @@ void main(void)
         k = get_key();
         if (!k) continue;
         old_sel = sel;
+        if (k == ' ') k = K_RETURN;         /* Start of the pad */
         if (k == K_STOP) run_basic();
         if (k == 'V') video();
         if (k == 'J') port();

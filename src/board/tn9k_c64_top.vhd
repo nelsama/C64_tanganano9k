@@ -60,7 +60,9 @@ entity tn9k_c64_top is
     sd_dat0     : in    std_logic;      -- MISO
 
     joy_up, joy_down, joy_left, joy_right, joy_fire : in std_logic;
-    joy_fire2   : in    std_logic;      -- second button, active low
+    joy_fire2   : in    std_logic;      -- DB9 pin 9, active low
+    joy_sel     : out   std_logic;      -- DB9 pin 7, Genesis SELECT
+    reconfig_n  : out   std_logic;      -- wired to the FPGA's own pin
 
     audio_l     : out   std_logic;
     audio_r     : out   std_logic;
@@ -164,6 +166,7 @@ begin
       iec_atn => iec_atn, iec_clk => iec_clk, iec_data => iec_data, iec_reset => iec_reset,
       joy_up => joy_up, joy_down => joy_down, joy_left => joy_left,
       joy_right => joy_right, joy_fire => joy_fire, joy_fire2 => joy_fire2,
+      joy_sel => joy_sel, reconfig_n => reconfig_n,
       audio_l => audio_l, audio_r => audio_r,
       O_psram_ck => O_psram_ck, O_psram_ck_n => O_psram_ck_n,
       IO_psram_rwds => IO_psram_rwds, IO_psram_dq => IO_psram_dq,

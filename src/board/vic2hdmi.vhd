@@ -60,6 +60,9 @@ entity vic2hdmi is
     color     : in  unsigned(3 downto 0);
     hblank    : in  std_logic;
     vblank    : in  std_logic;
+    -- on-screen keyboard of the pad (quasi-static)
+    kb_open   : in  std_logic := '0';
+    kb_idx    : in  std_logic_vector(2 downto 0) := "000";
     -- HDMI side
     clk_pix   : in  std_logic;
     hdmi_rgb  : out std_logic_vector(23 downto 0);
@@ -123,7 +126,37 @@ architecture rtl of vic2hdmi is
       when others => return x"B2B2B2";
     end case;
   end function;
+
+  -- On-screen keyboard: one cell of 32 x 32 pixels at x 352..383, y 384..415,
+  -- showing the chosen key in two 3 x 5 characters, 4 x 4 pixels per dot.
+  signal kb_in, kb_dot : std_logic := '0';
+
+  -- 3 x 5 font, 8 rows per character (F 1 3 5 7 2 Y N, then blank)
+  type font_t is array (0 to 127) of std_logic_vector(2 downto 0);
+  constant FONT : font_t := (
+    o"7", o"4", o"6", o"4", o"4", o"0", o"0", o"0", o"2", o"6", o"2",
+    o"2", o"7", o"0", o"0", o"0", o"7", o"1", o"7", o"1", o"7", o"0",
+    o"0", o"0", o"7", o"4", o"7", o"1", o"7", o"0", o"0", o"0", o"7",
+    o"1", o"2", o"2", o"2", o"0", o"0", o"0", o"7", o"1", o"7", o"4",
+    o"7", o"0", o"0", o"0", o"5", o"5", o"2", o"2", o"2", o"0", o"0",
+    o"0", o"5", o"7", o"7", o"5", o"5", o"0", o"0", o"0", o"0", o"0",
+    o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0",
+    o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0",
+    o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0",
+    o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0",
+    o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0", o"0",
+    o"0", o"0", o"0", o"0", o"0", o"0", o"0");
+  signal kb_code : unsigned(3 downto 0);
+  signal kb_row  : std_logic_vector(2 downto 0);
 begin
+  -- two characters of the chosen key: F1 F3 F5 F7 1 2 Y N
+  kb_code <= "0000" when hc(4) = '0' and kb_idx(2) = '0' else
+             "0001" when hc(4) = '0' and kb_idx(1 downto 0) = "00" else
+             '0' & '1' & unsigned(kb_idx(1 downto 0)) when hc(4) = '0' else
+             ("00" & unsigned(kb_idx(1 downto 0))) + 1 when kb_idx(2) = '0' else
+             "1111";
+  kb_row <= FONT(to_integer(kb_code & vc(4 downto 2)));
+
   h_last  <= sel(ntsc, P_HTOT - 1, N_HTOT - 1, 11);
   v_last  <= sel(ntsc, P_VTOT - 1, N_VTOT - 1, 10);
   vb_line <= sel(ntsc, 300, 12, 9);
@@ -201,6 +234,17 @@ begin
         end if;
       end if;
 
+      -- keyboard overlay, same two stages as the picture
+      kb_in <= '0';
+      if kb_open = '1' and hc(10 downto 5) = "001011" and vc(9 downto 5) = "01100" then
+        kb_in <= '1';
+      end if;
+      case hc(3 downto 2) is
+        when "00" => kb_dot <= kb_row(2);
+        when "01" => kb_dot <= kb_row(1);
+        when "10" => kb_dot <= kb_row(0);
+        when others => kb_dot <= '0';
+      end case;
       -- pipeline: buffer read (1) and palette (2), syncs delayed to match
       rdat <= buf(to_integer(raddr));
       de0  <= '0';
@@ -218,6 +262,11 @@ begin
       de1 <= de0; hs1 <= hs0; vs1 <= vs0;
       if de0 = '1' then
         rgb <= pal(rdat);
+        if kb_in = '1' then
+          if kb_dot = '1' then rgb <= x"FFFFFF";
+          else rgb <= x"202040";
+          end if;
+        end if;
       else
         rgb <= (others => '0');
       end if;

@@ -28,3 +28,4 @@ set_clock_groups -asynchronous -group [get_clocks {clk27}] -group [get_clocks {m
 // asynchronous inputs (sampled / synchronised)
 set_false_path -from [get_ports {btn_s1_n btn_s2_n uart_rx flash_miso sd_dat0 iec_clk iec_data iec_atn iec_reset}]
 set_false_path -from [get_ports {joy_up joy_down joy_left joy_right joy_fire joy_fire2}]
+set_false_path -to [get_ports {joy_sel reconfig_n}]

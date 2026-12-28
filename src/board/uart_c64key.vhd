@@ -30,6 +30,7 @@ entity uart_c64key is
   port (
     clk       : in  std_logic;
     rx        : in  std_logic;
+    tick      : in  std_logic;                      -- one clk every ~4.2 ms
     key_code  : out std_logic_vector(5 downto 0);   -- column & row
     key_on    : out std_logic;
     key_shift : out std_logic;
@@ -40,9 +41,10 @@ end entity;
 
 architecture rtl of uart_c64key is
   constant CPB    : integer := CLK_HZ / BAUD;
-  constant T_HOLD : integer := CLK_HZ / 20;     -- 50 ms key down
-  constant T_GAP  : integer := CLK_HZ / 33;     -- 30 ms between steps
-  constant T_ESC  : integer := CLK_HZ / 50;     -- 20 ms for "ESC [ x"
+  -- times in ticks (a long counter costs logic the chip does not have)
+  constant T_HOLD : integer := 12;              -- 50 ms key down
+  constant T_GAP  : integer := 8;               -- 30 ms between steps
+  constant T_ESC  : integer := 6;               -- 25 ms for "ESC [ x"
 
   -- receiver
   signal rx_s    : std_logic_vector(2 downto 0) := (others => '1');
@@ -186,7 +188,7 @@ begin
     variable x : std_logic_vector(7 downto 0);
   begin
     if rising_edge(clk) then
-      if tmr /= 0 then
+      if tick = '1' and tmr /= 0 then
         tmr <= tmr - 1;
       end if;
       case st is
